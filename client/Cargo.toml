@@ -1,0 +1,21 @@
+[package]
+name = "surf"
+version = "0.1.0"
+edition = "2021"
+description = "Native client for the surf daemon. Same behavior as bin/surf.js, without the Node startup cost."
+
+[[bin]]
+name = "surf"
+path = "src/main.rs"
+
+[dependencies]
+# preserve_order keeps object key order like JSON.stringify does.
+# arbitrary_precision keeps number text as the daemon wrote it (1e+21, 1.0).
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

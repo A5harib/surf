@@ -1,0 +1,161 @@
+# surf
+
+surf gives an AI agent a persistent Chrome that stays logged in. A background daemon owns a real Chrome with its own profile, headless by default. The agent talks to it through short shell commands. Instead of screenshots, `surf snap` returns the page as compact text with refs like `@e3` that the agent clicks and fills. Because Chrome stays warm, a command takes about 0.2 seconds on the Node client, not the two seconds a browser launch costs. When a site needs a login, you run `surf show`, sign in once in a normal Chrome window, and the agent keeps that session from then on.
+
+## Install
+
+Requires Node 20 or newer and Google Chrome (or Chromium). Set `SURF_CHROME` to the binary path if surf cannot find it.
+
+```sh
+git clone <repo-url> surf && cd surf   # TODO: confirm repo URL or npm package name
+npm install
+```
+
+Put `bin/` on your PATH so `surf` resolves. <!-- TODO: confirm exact PATH steps per OS, or an npm link / global install command -->
+
+Optional, for faster startup, build the native client. This needs a Rust toolchain.
+
+```sh
+sh scripts/build-client.sh   # writes bin/surf.exe (bin/surf on macOS and Linux)
+```
+
+<!-- TODO: confirm whether the Rust binary is picked up automatically ahead of bin/surf.js on PATH -->
+
+## 60-second tour
+
+The first command starts the daemon and Chrome. Cold start was 2.2 seconds on the test machine.
+
+```console
+$ surf open example.com
+Example Domain
+https://example.com/
+
+$ surf snap
+# Example Domain
+url: https://example.com/
+viewport 1264x749, scroll 0/33px (0%)
+This domain is for use in documentation examples without needing permission. ...
+@e1 link "Learn more" -> https://iana.org/help/example-domains
+```
+
+Every later call hits the warm daemon. Here is a login form. `--snap` returns the page after the action.
+
+```console
+$ surf open file:///tmp/login.html --snap
+# Acme sign in
+[h1] Sign in to Acme
+[form]
+  Email
+  @e1 textbox "Email" type=email
+  Password
+  @e2 textbox "Password" type=password
+  Remember me
+  @e3 checkbox "Remember me" [unchecked]
+  @e4 button "Sign in"
+@e5 link "Need help?" -> /help
+
+$ surf fill @e1 ana@example.com
+ok
+$ surf fill @e2 hunter2
+ok
+$ surf check @e3
+ok
+$ surf click @e4 --snap
+...
+  @e1 textbox "Email" value="ana@example.com" type=email
+  @e2 textbox "Password" value=••• type=password
+  @e3 checkbox "Remember me" [checked]
+  @e4 button "Sign in" [focused]
+@e5 link "Need help?" -> /help
+Welcome back, ana@example.com
+```
+
+Passwords are masked in snapshots. Several commands in one call:
+
+```console
+$ surf batch "open example.com ;; snap --max 300 ;; screenshot"
+```
+
+A stale ref fails with a fix in the message, and exit code 1:
+
+```console
+$ surf click @e99
+error: ref @e99 is gone (page changed or navigated). Run "surf snap" for fresh refs.
+```
+
+Run `surf help` for every command. `surf text` returns readable page text without refs, which is cheaper for long articles. `surf screenshot` saves a PNG and prints its path.
+
+## Sign in once with surf show
+
+```console
+$ surf show
+visible window open on the surf profile. Sign in to anything, then run "surf hide" or just close the window.
+```
+
+`surf show` restarts Chrome on the same profile as a normal visible window, with your open tabs kept. There is no automation banner, so Google sign-in and the password manager work. Sign in to the sites your agent needs. Cookies, logins and saved passwords stay in the profile. Run `surf hide`, or close the window, and the next command runs headless again with those logins.
+
+Tip: sign in to Chrome sync inside the `surf show` window. Your saved passwords and autofill from your main Google account then come across, and you do not retype each login.
+
+CAPTCHAs and two-factor prompts need a person. Use `surf show` for those too.
+
+## Use it from any agent
+
+surf needs no API key. It is a shell tool, so any agent that can run shell commands can use it, on that agent's own subscription.
+
+<!-- TODO: confirm the `surf setup`, `surf mcp` and `surf do` commands and flags below once src/setup.js, src/mcp.js and the do command land -->
+
+`surf setup` writes the surf instructions into the global instruction file of each agent it finds installed:
+
+| Agent | File |
+|---|---|
+| Claude Code | `~/.claude/skills/surf/SKILL.md` |
+| Gemini CLI and Antigravity | `~/.gemini/GEMINI.md` |
+| Codex | `~/.codex/AGENTS.md` |
+| opencode | `~/.config/opencode/AGENTS.md` |
+
+In the shared files, surf owns only the block between `<!-- surf:start -->` and `<!-- surf:end -->`. Running `surf setup` again replaces that block and leaves the rest of the file alone, so re-run it after you update surf.
+
+For MCP clients, `surf mcp` starts an MCP server over stdio. Add it to the client's MCP config as a command named `surf` with the argument `mcp`. <!-- TODO: confirm tool list and config snippet -->
+
+`surf do "<task>"` hands a task to an installed agent CLI in headless mode, so it runs on that agent's existing login. Pick the agent with `--agent`.
+
+```console
+$ surf do "find the cheapest flight to Lisbon next Friday" --agent gemini
+```
+
+| `--agent` | Runs |
+|---|---|
+| `claude` | `claude -p` |
+| `gemini` | `gemini -p` |
+| `codex` | `codex exec` |
+| `opencode` | `opencode run` |
+
+<!-- TODO: confirm exact flags passed to each agent CLI, default agent when --agent is omitted, and how the task text is quoted -->
+
+## Sessions
+
+By default everything lives in `~/.surf`: the Chrome profile, `daemon.json`, `daemon.log` and screenshots. Two ways to get a separate browser with its own logins:
+
+- `surf --session work open example.com` uses `~/.surf/sessions/work`.
+- `SURF_HOME=/some/dir surf ...` moves the whole home.
+
+Each session has its own daemon and its own Chrome. `surf status` shows which one you are talking to. `surf stop` shuts down the current session.
+
+## Security
+
+- The daemon binds to 127.0.0.1 on a random port. Every request needs a random token that is regenerated on each start and stored in `daemon.json`. Other machines cannot reach it.
+- The profile holds real logins, cookies and possibly saved passwords. Treat `~/.surf` like a password store. Do not sync it to a shared folder, commit it or back it up somewhere public.
+- Anyone who can run `surf` as your user can use those logins. That includes every program and agent running under your account. Do not run surf on a shared account.
+- An agent that drives surf can act as you on any site you signed in to. Sign in only to what the task needs. Use `--session` to keep a low-trust profile apart from your main one.
+- Agents should never ask for or type passwords. The instructions surf installs tell them to send you to `surf show`.
+
+## Limits
+
+- One command at a time per session. The daemon queues the rest. For parallel work, use separate sessions.
+- A CAPTCHA, two-factor prompt or "confirm it is you" screen still needs a person, through `surf show`.
+- Refs last until the page navigates or changes a lot. Re-run `surf snap`.
+- `snap` shows what is visible and caps output at 15000 characters by default. Raise it with `--max N`.
+- Chrome locks a profile. Do not point your everyday Chrome at `~/.surf/profile` while the daemon runs.
+- surf is built for one person's machine. It is not a hosted or multi-user browser service.
+
+More detail on the design is in [docs/architecture.md](docs/architecture.md). Agent instructions are in [SKILL.md](SKILL.md).

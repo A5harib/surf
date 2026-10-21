@@ -1,0 +1,522 @@
+//! Native client for the surf daemon. Behaves like bin/surf.js, minus the
+//! ~50-80ms Node boot that every agent call would otherwise pay.
+
+use serde_json::{json, Map, Value};
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+type Res<T> = Result<T, String>;
+type Flags = Map<String, Value>;
+
+// Must stay in sync with VALUE_FLAGS in bin/surf.js.
+const VALUE_FLAGS: &[&str] = &[
+    "session", "out", "timeout", "wait", "frame", "button", "max", "delay", "type", "quality", "url", "text", "el",
+];
+
+// Used when help.txt is not next to daemon.js (e.g. the exe was copied elsewhere).
+const EMBEDDED_HELP: &str = include_str!("../../src/help.txt");
+
+// ---------- arguments ----------
+
+/// Same rules as `parse()` in bin/surf.js: `--k=v`, value flags, bare booleans, `--` terminator.
+fn parse(argv: &[String]) -> (Vec<String>, Flags) {
+    let mut args = Vec::new();
+    let mut flags = Flags::new();
+    let mut i = 0;
+    while i < argv.len() {
+        let a = &argv[i];
+        if a == "--" {
+            args.extend(argv[i + 1..].iter().cloned());
+            break;
+        }
+        if a.starts_with("--") && a.len() > 2 {
+            if let Some(eq) = a.find('=') {
+                flags.insert(a[2..eq].to_string(), Value::String(a[eq + 1..].to_string()));
+            } else if VALUE_FLAGS.contains(&&a[2..]) && i + 1 < argv.len() {
+                i += 1;
+                flags.insert(a[2..].to_string(), Value::String(argv[i].clone()));
+            } else {
+                flags.insert(a[2..].to_string(), Value::Bool(true));
+            }
+        } else {
+            args.push(a.clone());
+        }
+        i += 1;
+    }
+    (args, flags)
+}
+
+/// JS truthiness for the only values a flag can hold: `true` or a string.
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !s.is_empty(),
+        _ => false,
+    }
+}
+
+// JS `\s` and `String.prototype.trim` treat U+FEFF as space and U+0085 as not; Rust is the reverse.
+fn is_ws(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+}
+
+fn is_line_term(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+/// Splits on newlines and `;;`, like `text.split(/\n|;;/)`.
+fn split_lines(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let (mut parts, mut start, mut i) = (Vec::new(), 0, 0);
+    while i < b.len() {
+        if b[i] == b'\n' {
+            parts.push(&text[start..i]);
+            i += 1;
+            start = i;
+        } else if b[i] == b';' && b.get(i + 1) == Some(&b';') {
+            parts.push(&text[start..i]);
+            i += 2;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// Emulates `l.match(/"(?:[^"\\]|\\.)*"|'[^']*'|\S+/g)`.
+fn tokens(line: &str) -> Vec<String> {
+    let c: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        if is_ws(c[i]) {
+            i += 1;
+            continue;
+        }
+        let end = double_quoted(&c, i).or_else(|| single_quoted(&c, i)).unwrap_or_else(|| {
+            let mut j = i;
+            while j < c.len() && !is_ws(c[j]) {
+                j += 1;
+            }
+            j
+        });
+        out.push(c[i..end].iter().collect());
+        i = end;
+    }
+    out
+}
+
+fn double_quoted(c: &[char], i: usize) -> Option<usize> {
+    if c[i] != '"' {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < c.len() {
+        match c[j] {
+            '"' => return Some(j + 1),
+            '\\' if j + 1 < c.len() && !is_line_term(c[j + 1]) => j += 2,
+            '\\' => return None,
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+fn single_quoted(c: &[char], i: usize) -> Option<usize> {
+    if c[i] != '\'' {
+        return None;
+    }
+    c[i + 1..].iter().position(|&x| x == '\'').map(|p| i + 1 + p + 1)
+}
+
+/// `"..."` is JSON-unescaped, `'...'` is literal, matching `/^".*"$/` (no line breaks inside).
+fn unquote(w: &str) -> Res<String> {
+    let c: Vec<char> = w.chars().collect();
+    let quoted_by = |q: char| c.len() >= 2 && c[0] == q && c[c.len() - 1] == q && !c[1..c.len() - 1].iter().any(|&x| is_line_term(x));
+    if quoted_by('"') {
+        serde_json::from_str::<String>(w).map_err(|e| e.to_string())
+    } else if quoted_by('\'') {
+        Ok(c[1..c.len() - 1].iter().collect())
+    } else {
+        Ok(w.to_string())
+    }
+}
+
+fn split_batch(text: &str) -> Res<Vec<Value>> {
+    let mut cmds = Vec::new();
+    for l in split_lines(text) {
+        let l = l.trim_matches(is_ws);
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let words = tokens(l).iter().map(|w| unquote(w)).collect::<Res<Vec<_>>>()?;
+        let (args, flags) = parse(&words[1..]);
+        cmds.push(json!({ "cmd": words[0], "args": args, "flags": flags }));
+    }
+    Ok(cmds)
+}
+
+// ---------- paths ----------
+
+/// Same as `resolveHome` in src/paths.js.
+fn resolve_home(session: Option<&Value>) -> Res<PathBuf> {
+    let base = match env::var("SURF_HOME") {
+        Ok(h) if !h.is_empty() => PathBuf::from(h),
+        _ => {
+            let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_else(|| ".".into());
+            PathBuf::from(home).join(".surf")
+        }
+    };
+    let session = match session {
+        None => env::var("SURF_SESSION").ok(),
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("The \"path\" argument must be of type string. Received type boolean (true)".into()),
+    };
+    Ok(match session {
+        Some(s) if !s.is_empty() && s != "default" => base.join("sessions").join(s),
+        _ => base,
+    })
+}
+
+/// Resolves `..` lexically, like path.join, so messages stay tidy.
+fn clean(p: PathBuf) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir if out.file_name().is_some() => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn daemon_script() -> PathBuf {
+    clean(locate_daemon())
+}
+
+fn locate_daemon() -> PathBuf {
+    if let Some(p) = env::var_os("SURF_DAEMON").filter(|p| !p.is_empty()) {
+        return p.into();
+    }
+    if let Ok(exe) = env::current_exe() {
+        let near = exe.parent().map(|d| d.join("..").join("src").join("daemon.js"));
+        if let Some(p) = near.filter(|p| p.exists()) {
+            return p;
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("src").join("daemon.js")
+}
+
+fn help_text() -> Vec<u8> {
+    let on_disk = daemon_script().parent().map(|d| d.join("help.txt")).and_then(|p| fs::read(p).ok());
+    on_disk.unwrap_or_else(|| EMBEDDED_HELP.as_bytes().to_vec())
+}
+
+// ---------- http ----------
+
+struct Endpoint {
+    port: u16,
+    token: String,
+}
+
+fn read_state(path: &Path) -> Option<Value> {
+    let v: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (!matches!(v, Value::Null | Value::Bool(false))).then_some(v)
+}
+
+fn endpoint(state: &Value) -> Option<Endpoint> {
+    Some(Endpoint { port: state["port"].as_u64()?.try_into().ok()?, token: state["token"].as_str()?.to_string() })
+}
+
+fn connect(ep: &Endpoint) -> io::Result<TcpStream> {
+    let s = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], ep.port)), Duration::from_secs(2))?;
+    s.set_nodelay(true)?;
+    Ok(s)
+}
+
+/// One request per connection, `Connection: close`, read until EOF.
+fn exchange(mut s: TcpStream, ep: &Endpoint, method: &str, path: &str, body: Option<&str>) -> io::Result<(u16, Vec<u8>)> {
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nx-surf-token: {}\r\nConnection: close\r\n", ep.port, ep.token);
+    if let Some(b) = body {
+        req += &format!("content-type: application/json\r\ncontent-length: {}\r\n", b.len());
+    }
+    req += "\r\n";
+    req += body.unwrap_or("");
+    s.write_all(req.as_bytes())?; // one write: headers and body leave together
+    let mut buf = Vec::new();
+    if let Err(e) = s.read_to_end(&mut buf) {
+        if buf.is_empty() {
+            return Err(e); // a reset after data arrived is just the daemon hanging up
+        }
+    }
+    Ok(parse_response(&buf))
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_response(buf: &[u8]) -> (u16, Vec<u8>) {
+    let split = find(buf, b"\r\n\r\n");
+    let (head, body) = match split {
+        Some(i) => (&buf[..i], &buf[i + 4..]),
+        None => (buf, &buf[buf.len()..]),
+    };
+    let head = String::from_utf8_lossy(head).to_lowercase();
+    let mut lines = head.lines();
+    let status = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let header = |name: &str| lines.clone().find_map(|l| l.strip_prefix(name)?.strip_prefix(':').map(|v| v.trim().to_string()));
+    if header("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
+        return (status, dechunk(body));
+    }
+    let len = header("content-length").and_then(|v| v.parse::<usize>().ok());
+    (status, body[..len.map_or(body.len(), |n| n.min(body.len()))].to_vec())
+}
+
+fn dechunk(mut body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(eol) = find(body, b"\r\n") {
+        let size_text = String::from_utf8_lossy(&body[..eol]);
+        let Ok(size) = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16) else { break };
+        body = &body[eol + 2..];
+        if size == 0 {
+            break;
+        }
+        let n = size.min(body.len());
+        out.extend_from_slice(&body[..n]);
+        body = &body[n..];
+        body = body.strip_prefix(b"\r\n").unwrap_or(body);
+    }
+    out
+}
+
+fn healthy(ep: &Endpoint) -> bool {
+    let Ok(s) = connect(ep) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    matches!(exchange(s, ep, "GET", "/health", None), Ok((200..=299, _)))
+}
+
+// ---------- daemon lifecycle ----------
+
+fn spawn_daemon(home: &Path, log: &Path) -> Res<()> {
+    let script = daemon_script();
+    if !script.exists() {
+        return Err(format!("daemon script not found at {}", script.display()));
+    }
+    let log_file = OpenOptions::new().create(true).append(true).open(log).map_err(|e| e.to_string())?;
+    let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
+    let node = env::var_os("SURF_NODE").filter(|n| !n.is_empty()).unwrap_or_else(|| "node".into());
+    let mut cmd = Command::new(node);
+    cmd.arg(script)
+        .env("SURF_HOME", home)
+        .env("SURF_SESSION", "")
+        .stdin(Stdio::null())
+        .stdout(log_file)
+        .stderr(log_err);
+    detach(&mut cmd);
+    cmd.spawn().map(|_| ()).map_err(|e| format!("could not start node: {e}"))
+}
+
+#[cfg(windows)]
+fn detach(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(id: u32) -> isize;
+        fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
+    }
+    // CreateProcess inherits every inheritable handle, including our stdout pipe. The daemon
+    // would then hold the caller's `$(surf ...)` open forever, so make the std handles private.
+    for id in [-10i32, -11, -12] {
+        unsafe {
+            let h = GetStdHandle(id as u32);
+            if h != 0 && h != -1 {
+                SetHandleInformation(h, 1, 0); // HANDLE_FLAG_INHERIT off
+            }
+        }
+    }
+    const DETACHED_PROCESS: u32 = 0x8;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn detach(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+}
+
+fn ensure_daemon(home: &Path, state: &Path) -> Res<Endpoint> {
+    if let Some(ep) = read_state(state).as_ref().and_then(endpoint).filter(healthy) {
+        return Ok(ep);
+    }
+    fs::create_dir_all(home).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(state);
+    let log = home.join("daemon.log");
+    spawn_daemon(home, &log)?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        sleep(Duration::from_millis(25));
+        if let Some(ep) = read_state(state).as_ref().and_then(endpoint).filter(healthy) {
+            return Ok(ep);
+        }
+    }
+    Err(format!("daemon did not start within 15s, see {}", log.display()))
+}
+
+/// Posts the commands. Skips the separate health probe: a refused connection or a 403
+/// means nothing ran, so only then do we pay for the slow start-up path.
+fn send(home: &Path, state: &Path, cmds: &[Value]) -> Res<Value> {
+    let body = json!({ "cmds": cmds }).to_string();
+    let post = |ep: &Endpoint, s: TcpStream| exchange(s, ep, "POST", "/run", Some(&body)).map_err(|_| "fetch failed".to_string());
+    let mut reply = None;
+    if let Some(ep) = read_state(state).as_ref().and_then(endpoint) {
+        if let Ok(s) = connect(&ep) {
+            reply = Some(post(&ep, s)?).filter(|(status, _)| *status != 403);
+        }
+    }
+    let (_, bytes) = match reply {
+        Some(r) => r,
+        None => {
+            let ep = ensure_daemon(home, state)?;
+            let s = connect(&ep).map_err(|_| "fetch failed".to_string())?;
+            post(&ep, s)?
+        }
+    };
+    if bytes.is_empty() {
+        return Err("Unexpected end of JSON input".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+// ---------- output ----------
+
+fn write_out(bytes: &[u8]) {
+    let mut o = io::stdout().lock();
+    let _ = o.write_all(bytes).and_then(|_| o.flush());
+}
+
+fn write_err(text: &str) {
+    let _ = io::stderr().lock().write_all(text.as_bytes());
+}
+
+/// Returns true when every command succeeded.
+fn print(results: &[Value], json_mode: bool) -> bool {
+    let all_ok = results.iter().all(|r| r["ok"] == Value::Bool(true));
+    if json_mode {
+        let text = if results.len() == 1 { results[0].to_string() } else { Value::Array(results.to_vec()).to_string() };
+        write_out(format!("{text}\n").as_bytes());
+        return all_ok;
+    }
+    for r in results {
+        if r["ok"] == Value::Bool(true) {
+            match r.get("out") {
+                Some(Value::String(s)) if !s.is_empty() => write_out(format!("{s}\n").as_bytes()),
+                Some(Value::String(_)) | None => {}
+                Some(v) => write_out(format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default()).as_bytes()),
+            }
+        } else {
+            let msg = match r.get("error") {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) => v.to_string(),
+                None => "undefined".into(),
+            };
+            write_err(&format!("error: {msg}\n"));
+        }
+    }
+    all_ok
+}
+
+// ---------- local commands ----------
+
+/// `mcp`, `setup` and `do` skip the daemon: they run a sibling script with the raw argv
+/// after the command word, same as the LOCAL table in bin/surf.js.
+fn run_local(cmd: &str, argv: &[String], home: &Path) -> Option<Res<i32>> {
+    let script = match cmd {
+        "mcp" => "mcp.js",
+        "setup" | "do" => "agents.js",
+        _ => return None,
+    };
+    let path = daemon_script().with_file_name(script);
+    if !path.exists() {
+        return Some(Err(format!("{} not found", path.display())));
+    }
+    let after = argv.iter().position(|a| a == cmd).map_or(0, |i| i + 1);
+    let lead: &[&str] = if cmd == "mcp" { &[] } else { &[cmd] };
+    let node = env::var_os("SURF_NODE").filter(|n| !n.is_empty()).unwrap_or_else(|| "node".into());
+    let status = Command::new(node)
+        .arg(&path)
+        .args(lead)
+        .args(&argv[after..])
+        .env("SURF_HOME", home)
+        .env("SURF_SESSION", "")
+        .status();
+    Some(status.map(|s| s.code().unwrap_or(1)).map_err(|e| format!("could not start node: {e}")))
+}
+
+// ---------- main ----------
+
+fn run() -> Res<i32> {
+    let argv: Vec<String> = env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let (mut args, mut flags) = parse(&argv);
+    let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
+    if cmd.is_empty() || cmd == "help" || truthy(flags.get("help")) {
+        write_out(&help_text());
+        return Ok(0);
+    }
+    let home = resolve_home(flags.get("session"))?;
+    flags.shift_remove("session");
+    if let Some(code) = run_local(&cmd, &argv, &home) {
+        return code;
+    }
+    let state = home.join("daemon.json");
+    if cmd == "stop" && read_state(&state).is_none() {
+        write_out(b"not running\n");
+        return Ok(0);
+    }
+
+    let cmds = if cmd == "batch" {
+        let text = if args.is_empty() {
+            let mut raw = Vec::new();
+            let _ = io::stdin().read_to_end(&mut raw);
+            String::from_utf8_lossy(&raw).into_owned()
+        } else {
+            args.join(" ")
+        };
+        let mut cmds = split_batch(&text)?;
+        if truthy(flags.get("continue")) {
+            for c in &mut cmds {
+                c["flags"]["continue"] = Value::Bool(true);
+            }
+        }
+        cmds
+    } else {
+        vec![json!({ "cmd": cmd, "args": args, "flags": flags })]
+    };
+
+    let reply = send(&home, &state, &cmds)?;
+    let Some(results) = reply["results"].as_array() else {
+        return Err("daemon sent an unexpected reply".into());
+    };
+    Ok(if print(results, truthy(flags.get("json"))) { 0 } else { 1 })
+}
+
+fn main() {
+    let code = run().unwrap_or_else(|e| {
+        write_err(&format!("error: {e}\n"));
+        1
+    });
+    std::process::exit(code);
+}

@@ -52,7 +52,7 @@ async function ensureDaemon() {
   try { fs.unlinkSync(STATE); } catch {}
   const log = fs.openSync(LOG, 'a');
   const child = spawn(process.execPath, [DAEMON], {
-    detached: true, stdio: ['ignore', log, log], windowsHide: true, env: { ...process.env, SURF_HOME: HOME },
+    detached: true, stdio: ['ignore', log, log], windowsHide: true, env: { ...process.env, SURF_HOME: HOME, SURF_SESSION: '' },
   });
   child.unref();
   for (let i = 0; i < 300; i++) {
@@ -99,6 +99,20 @@ async function main() {
   }
   setHome(flags.session);
   delete flags.session;
+
+  // Local commands: run a sibling script with the raw argv, no daemon involved.
+  const LOCAL = { mcp: 'mcp.js', setup: 'agents.js', do: 'agents.js' };
+  if (LOCAL[cmd]) {
+    const script = path.join(path.dirname(DAEMON), LOCAL[cmd]);
+    if (!fs.existsSync(script)) throw new Error(`${script} not found`);
+    const raw = process.argv.slice(2);
+    const rest = raw.slice(raw.indexOf(cmd) + 1);
+    const argv = cmd === 'mcp' ? rest : [cmd, ...rest];
+    const child = spawn(process.execPath, [script, ...argv], { stdio: 'inherit', env: { ...process.env, SURF_HOME: HOME, SURF_SESSION: '' } });
+    await new Promise((r) => child.on('exit', (code) => { process.exitCode = code ?? 1; r(); }));
+    return;
+  }
+
   if (cmd === 'stop' && !readState()) { console.log('not running'); return; }
 
   let cmds;
