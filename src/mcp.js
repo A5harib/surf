@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { resolve, readState, ensureDaemon, send, splitBatch } from './client.js';
+import { resolve, readState, call, splitBatch } from './client.js';
 
 const SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 let VERSION = '0.1.0';
@@ -141,8 +141,7 @@ async function callTool(name, args) {
   const paths = resolve(process.env.SURF_SESSION);
   // "stop" on a daemon that is not running should not start one just to stop it.
   if (p.cmds.length === 1 && p.cmds[0].cmd === 'stop' && !readState(paths)) return { content: [text('not running')] };
-  const st = await ensureDaemon(paths);
-  const results = await send(st, p.cmds);
+  const results = await call(paths, p.cmds);
   const content = [];
   let isError = false;
   for (const r of results) {

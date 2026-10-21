@@ -2,6 +2,7 @@
 // Shared by bin/surf.js and src/mcp.js. No playwright import here, startup cost
 // is what an agent pays per call.
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -48,11 +49,26 @@ export function readState(paths) {
   try { return JSON.parse(fs.readFileSync(paths.state, 'utf8')); } catch { return null; }
 }
 
+// node:http, not fetch: fetch pulls in undici on first use, which costs tens of ms per call.
+// agent:false so no keep-alive socket holds the process open after the reply.
+function request(st, method, url, body) {
+  return new Promise((resolve, reject) => {
+    const headers = { 'x-surf-token': st.token };
+    if (body) Object.assign(headers, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+    const req = http.request({ host: '127.0.0.1', port: st.port, method, path: url, headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.setNoDelay(true);
+    req.end(body);
+  });
+}
+
 export async function healthy(st) {
-  try {
-    const r = await fetch(`http://127.0.0.1:${st.port}/health`, { headers: { 'x-surf-token': st.token } });
-    return r.ok;
-  } catch { return false; }
+  try { return (await request(st, 'GET', '/health')).status === 200; } catch { return false; }
 }
 
 // Returns {port, token, pid} for a running daemon, spawning one if needed.
@@ -75,14 +91,22 @@ export async function ensureDaemon(paths) {
   throw new Error(`daemon did not start within 15s, see ${paths.log}`);
 }
 
-// cmds: [{cmd, args, flags}]. Returns [{ok, out, error, ms}].
-// fetch sets Host to 127.0.0.1:<port> itself and sends no Origin header.
+// cmds: [{cmd, args, flags}]. Returns [{ok, out, error, ms, notice?}].
+// Host is 127.0.0.1:<port> and there is no Origin header, which the daemon requires.
 export async function send(st, cmds) {
-  const r = await fetch(`http://127.0.0.1:${st.port}/run`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-surf-token': st.token },
-    body: JSON.stringify({ cmds }),
-  });
-  if (!r.ok) throw new Error(`daemon refused the request (HTTP ${r.status})`);
-  return (await r.json()).results;
+  const r = await request(st, 'POST', '/run', JSON.stringify({ cmds }));
+  if (r.status !== 200) throw Object.assign(new Error(`daemon refused the request (HTTP ${r.status})`), { status: r.status });
+  try { return JSON.parse(r.body).results; } catch { throw new Error('daemon sent a malformed reply, see daemon.log'); }
+}
+
+// Warm path is one request. Only a refused connection or a stale token (the request never ran)
+// falls back to the slow path of probing and spawning; any other failure is real and is thrown.
+export async function call(paths, cmds) {
+  const st = readState(paths);
+  if (st) {
+    try { return await send(st, cmds); } catch (e) {
+      if (e.code !== 'ECONNREFUSED' && e.status !== 403) throw e;
+    }
+  }
+  return send(await ensureDaemon(paths), cmds);
 }

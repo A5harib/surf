@@ -230,16 +230,23 @@ export function buildPrompt(task, root = ROOT, env = process.env) {
   return `${instructionBody(root, env)}\n\nTask: ${task}\n\nUse surf for all browsing. When finished, reply with the result only.\n`;
 }
 
+// Only claude can be limited to the surf command. The rest run headless with every
+// permission check off, so they are never picked automatically, only by --agent.
+export const SCOPED = new Set(['claude']);
+
 export function plan({ task, agent, model, root = ROOT, env = process.env }) {
   if (agent && !SPECS[agent]) throw new Error(`unknown agent "${agent}". Choose one of: ${ORDER.join(', ')}`);
-  for (const name of agent ? [agent] : ORDER) {
+  for (const name of agent ? [agent] : ORDER.filter((n) => SCOPED.has(n))) {
     const bin = resolveBin(name, env);
     if (!bin) { if (agent) throw new Error(`${name} is not installed or not on PATH`); continue; }
     const prompt = buildPrompt(task, root, env);
     const spec = SPECS[name]({ model, prompt, cmd: surfCommand(root, env) });
-    return { name, file: bin.file, args: [...bin.pre, ...spec.args], stdin: spec.stdin ? prompt : null };
+    return { name, scoped: SCOPED.has(name), file: bin.file, args: [...bin.pre, ...spec.args], stdin: spec.stdin ? prompt : null };
   }
-  throw new Error(`no agent CLI found. Install one of: ${ORDER.join(', ')}`);
+  const others = ORDER.filter((n) => !SCOPED.has(n) && resolveBin(n, env));
+  throw new Error(others.length
+    ? `claude not found. Installed: ${others.join(', ')}. They run with all permission checks off, so pick one explicitly: --agent ${others[0]}`
+    : `no agent CLI found. Install one of: ${ORDER.join(', ')}`);
 }
 
 export function run(opts) {
@@ -250,6 +257,7 @@ export function run(opts) {
     return Promise.resolve(0);
   }
   console.error(`surf do: running through ${p.name}`);
+  if (!p.scoped) console.error(`surf do: warning: ${p.name} runs with all permission checks off. It can run any command, not only surf.`);
   return new Promise((resolve) => {
     const child = spawn(p.file, p.args, { stdio: [p.stdin ? 'pipe' : 'ignore', 'inherit', 'inherit'], env: opts.env || process.env, windowsHide: true });
     if (p.stdin) child.stdin.on('error', () => {}), child.stdin.end(p.stdin);
