@@ -1,0 +1,33 @@
+surf: a persistent Chrome for agents. Logins survive between runs.
+
+The browser starts on first use and stays warm. Every command is one quick call.
+
+  surf open <url> [--snap] [--new] [--wait load|networkidle]
+  surf snap [--max N]              page as text, interactive elements get @refs
+  surf text [target]               readable page text
+  surf html [target] [--out f]     outer HTML of the page or an element
+  surf screenshot [file] [--full] [--el target] [--jpeg]
+
+  surf click <target> [--double] [--button right]
+  surf fill <target> <text> [--enter]
+  surf type [target] <text> [--enter] [--delay ms]
+  surf press <key>                 Enter, Tab, Control+a, ArrowDown...
+  surf select <target> <option>
+  surf check|uncheck|hover <target>
+  surf upload <target> <file...>
+  surf scroll [down|up|top|bottom|@ref] [px]
+
+  surf wait <ms|target> | --text "..." | --url "**/x" | --load networkidle
+  surf eval <js>                   runs in the page, prints the result
+  surf back | forward | reload | url | title
+  surf tabs | tab <n> | tab new [url] | tab close [n]
+
+  surf show                        open the profile in a normal window to sign in
+  surf hide                        back to headless
+  surf status | stop
+
+  surf batch "open x.com ;; snap"  many commands, one call (or pipe lines on stdin)
+
+Targets: @e3 from the last snap, or a selector: "#id", "text=Sign in",
+"role=button[name=Save]". Add --snap to any action to get the new page back.
+Add --json for machine output. SURF_HOME picks a separate profile and browser.
