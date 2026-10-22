@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DAEMON, NAME_RE, parse, splitBatch, resolve, profileHome, readState, healthy, call } from '../src/client.js';
+import { DAEMON, NAME_RE, parse, splitBatch, resolve, profileHome, readState, healthy, call, agentName } from '../src/client.js';
 
 export { parse };
 
@@ -69,6 +69,10 @@ async function main() {
     return;
   }
 
+  // `surf do --agent codex` (local) means something else; only daemon commands take an agent id.
+  const agent = agentName(flags.agent);
+  delete flags.agent;
+
   if (cmd === 'stop' && !readState(paths)) { console.log('not running'); return; }
   // status must not boot a browser just to report that none is running.
   if (cmd === 'status') {
@@ -83,7 +87,7 @@ async function main() {
     if (flags.continue) cmds.forEach((c) => (c.flags.continue = true));
   } else cmds = [{ cmd, args, flags }];
 
-  const results = await call(paths, cmds);
+  const results = await call(paths, cmds, agent);
   print(results, flags.json, cmds);
   if (results.some((r) => !r.ok)) process.exitCode = 1;
 }

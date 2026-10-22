@@ -5,6 +5,7 @@
 // Settling is event driven (navigation, DOM quiet, in-flight XHR), never a fixed sleep.
 import fs from 'node:fs';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as snap from './snapshot.js';
 import * as fast from './fastact.js';
 import * as sites from './sites.js';
@@ -62,10 +63,12 @@ const push = (arr, x) => { arr.push(x); if (arr.length > RING) arr.shift(); };
 const note = (e) => { e.t = Date.now(); events.push(e); if (events.length > 50) events.shift(); };
 // Dialogs and downloads can fire between commands, so they stay queued for the next
 // action (up to a minute). New-tab events only count when made during that action.
-function takeEvents(since) {
+// With several agents (src/multi.js) each one only takes events from its own tabs.
+const mine = (s, e) => !e.page || !s?.owns || s.owns(e.page);
+function takeEvents(since, s) {
   const cut = Date.now() - 60000;
-  const out = events.filter((e) => e.t > cut && (e.kind !== 'tab' || e.t >= since));
-  events.length = 0;
+  const out = events.filter((e) => e.t > cut && mine(s, e) && (e.kind !== 'tab' || e.t >= since));
+  for (let i = events.length - 1; i >= 0; i--) if (events[i].t <= cut || mine(s, events[i])) events.splice(i, 1);
   return out;
 }
 async function eventLines(list, s) {
@@ -142,14 +145,14 @@ function hookPage(page) {
     const pol = type === 'confirm' || type === 'prompt' ? dialogPolicy : null;
     if (pol && !pol.keep) dialogPolicy = null;
     const dismiss = pol?.action === 'dismiss';
-    const ev = { kind: 'dialog', type, message: d.message(), result: dismiss ? 'dismissed' : 'accepted' };
+    const ev = { kind: 'dialog', page, type, message: d.message(), result: dismiss ? 'dismissed' : 'accepted' };
     if (type === 'prompt' && !dismiss && pol?.text !== undefined) ev.result = `accepted with "${pol.text}"`;
     note(ev);
     try { if (dismiss) await d.dismiss(); else await d.accept(pol?.text); } catch {}
   });
 
   page.on('download', (dl) => {
-    const ev = { kind: 'download', name: safeName(dl.suggestedFilename()), path: null, error: null };
+    const ev = { kind: 'download', page, name: safeName(dl.suggestedFilename()), path: null, error: null };
     ev.done = (async () => {
       fs.mkdirSync(DL_DIR, { recursive: true });
       const dest = uniquePath(DL_DIR, ev.name);
@@ -162,6 +165,7 @@ function hookPage(page) {
 }
 
 function hookContext(s) {
+  s = s.root || s; // context-wide hooks belong to the whole session, not to one agent's view
   const ctx = s.context;
   if (!ctx) return;
   if (!CONTEXTS.has(ctx)) {
@@ -208,7 +212,10 @@ const tabNo = (s, p) => s.pages().indexOf(p) + 1;
 // ---------------------------------------------------------------------------
 // Targets and errors
 // ---------------------------------------------------------------------------
-const live = []; // handles made during one command, disposed after it so a long-lived daemon does not pin DOM nodes
+// Handles made during one command, disposed after it so a long-lived daemon does not pin DOM nodes.
+// Per run, so one agent finishing never disposes another agent's handles.
+const liveRun = new AsyncLocalStorage();
+const live = { push: (...h) => liveRun.getStore()?.push(...h) };
 
 // "@e3" / "e3" / "@f1e3" -> the element from the last snapshot. Anything else is a
 // Playwright selector: CSS, "text=Sign in", "role=button[name=Save]", xpath=...
@@ -326,7 +333,7 @@ async function act(s, f, fn) {
   const hanging = new Set(st.inflight);
   await fn(page, info);
 
-  const popup = () => events.find((e) => e.kind === 'tab' && e.t >= t0 && e.page !== page && !e.page.isClosed())?.page;
+  const popup = () => events.find((e) => e.kind === 'tab' && e.t >= t0 && e.page !== page && !e.page.isClosed() && (mine(s, e) || (s.ownerOf && !s.ownerOf(e.page))))?.page;
   let np = popup();
   if (!np && !page.isClosed()) {
     if (info.fast) { // fast path: one barrier, a short quiet window, navigation and fetch handed to settleNav (src/fastact.js)
@@ -356,7 +363,7 @@ async function act(s, f, fn) {
   // The snapshot is the answer to "what did that do?", so give a late dialog or menu a moment to show up.
   if ((f.snap || f.diff) && status.startsWith('ok') && !page.isClosed()) await race(page.evaluate(LATE, [450, 120, 1500]), 2200);
 
-  const head = [status, ...await eventLines(takeEvents(t0), s)].join('\n');
+  const head = [status, ...await eventLines(takeEvents(t0, s), s)].join('\n');
   const hint = await hintFor(page, s);
   if (!(f.snap || f.diff)) return hint ? `${head}\n${hint}` : head;
   return (head === 'ok' ? '' : head + '\n') + await snapOf(page, f) + (hint ? `\n${hint}` : '');
@@ -918,7 +925,7 @@ async function swapMode(s, headed, st) {
 // popup-closed lines nobody has been told about yet, for commands that do not go through act()
 function popupLines(s) {
   const cut = Date.now() - 60000, out = [];
-  for (const e of events) if (e.kind === 'popupclosed' && !e.shown && e.t > cut) { e.shown = true; out.push(backLine(s, e)); }
+  for (const e of events) if (e.kind === 'popupclosed' && !e.shown && e.t > cut && mine(s, e)) { e.shown = true; out.push(backLine(s, e)); }
   return out;
 }
 
@@ -1010,7 +1017,7 @@ export const commands = {
       await until(() => events.some((x) => x.kind === 'download' && x.t >= t0), 2000);
     }
     await usable(page, pst(page));
-    const extra = await eventLines(takeEvents(t0), s);
+    const extra = await eventLines(takeEvents(t0, s), s);
     const body = f.snap || f.diff ? await snapOf(page, f) : await brief(page);
     return [body, ...extra, await hintFor(page, s)].filter(Boolean).join('\n');
   },
@@ -1418,15 +1425,18 @@ export const commands = {
   },
 
   // Tabs are numbered from 1.
-  async tabs(s) {
+  // An agent (--agent) sees only its own tabs; --all lists every tab with its owner.
+  async tabs(s, a, f = {}) {
     await s.ensure();
-    const rows = await Promise.all(s.pages().map(async (p, i) => {
+    const all = f.all && s.ownerOf;
+    const rows = await Promise.all((all ? (s.root || s).pages() : s.pages()).map(async (p, i) => {
       // A busy background tab can be slow to answer: wait a little longer, then fall back to the last title we saw.
-      const t = await race(p.title(), p === s.current ? 400 : 1200);
+      const t = await race(p.title().catch(() => ''), p === s.current ? 400 : 1200);
       if (t) TITLES.set(p, t);
       const title = t || TITLES.get(p) || '';
-      return `${p === s.current ? '*' : ' '} ${i + 1}  ${clip(title || '(untitled)', 80)}  ${shortUrl(p.url())}`;
+      return `${p === s.current ? '*' : ' '} ${i + 1}  ${clip(title || '(untitled)', 80)}  ${shortUrl(p.url())}${all ? `  [${s.ownerOf(p) || 'no agent'}]` : ''}`;
     }));
+    if (!rows.length) rows.push('no tabs');
     return [...rows, ...popupLines(s)].join('\n');
   },
 
@@ -1588,9 +1598,10 @@ export async function run(s, { cmd, args, flags }) {
   const fn = Object.hasOwn(commands, name) ? commands[name] : null;
   if (!fn) throw new Error(`unknown command "${cmd}". Run "surf help".`);
   if (!NO_BROWSER.has(name)) { await s.ensure(); hookContext(s); await restoreKept(s); }
+  const handles = [];
   try {
-    return await fn(s, args, flags);
+    return await liveRun.run(handles, () => fn(s, args, flags));
   } finally {
-    for (const h of live.splice(0)) h.dispose().catch(() => {});
+    for (const h of handles) h.dispose().catch(() => {});
   }
 }

@@ -14,7 +14,7 @@ Exit code is 1 if any command in the call failed. Errors go to stderr as `error:
 
 ## Daemon
 
-`src/daemon.js` is a small HTTP server on 127.0.0.1 with a random port. It owns one `Session`, which owns Chrome and one Playwright connection. Commands from all clients go through a single promise queue, so they run one at a time. Two clients calling at once get queued, not interleaved.
+`src/daemon.js` is a small HTTP server on 127.0.0.1 with a random port. It owns one `Session`, which owns Chrome and one Playwright connection. Each request may carry an agent id (`--agent` or `SURF_AGENT`, sent as `agent` in the body). `src/multi.js` gives every id its own lane, its own tabs and its own current tab: one agent's requests run in order, different agents run at the same time on separate pages. Requests without an id share one lane, so two such clients calling at once get queued, not interleaved, as before. Commands that change the browser for everyone (show, hide, handoff, fast, stop) run alone and are refused while another agent is mid-command. Tabs of an agent idle for 15 minutes (`SURF_AGENT_IDLE_MINUTES`) are closed.
 
 The daemon stays alive until `surf stop`. Chrome stays alive with it. That is the speed story: a command costs a few CDP round trips, not a browser launch.
 
@@ -49,7 +49,7 @@ State lives in `<home>/daemon.json`: `{ "port", "token", "pid", "started" }`. `<
 
 - The token is 16 random bytes in hex, new on every daemon start. Every request must send it in the `x-surf-token` header or gets a 403.
 - `GET /health` returns `ok`. The client uses it to check that `daemon.json` is not stale.
-- `POST /run` takes `{"cmds":[{"cmd","args","flags"}, ...]}` and returns `{"results":[{"ok","out","ms"} | {"ok":false,"error","ms"}]}`. A failed command stops the rest of the batch unless it carries `flags.continue`.
+- `POST /run` takes `{"cmds":[{"cmd","args","flags"}, ...], "agent"?: "name"}` and returns `{"results":[{"ok","out","ms"} | {"ok":false,"error","ms"}]}`. A failed command stops the rest of the batch unless it carries `flags.continue`.
 - The daemon log is `<home>/daemon.log`. Screenshots default to `<home>/shots/`.
 
 ## Snapshots
