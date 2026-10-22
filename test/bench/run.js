@@ -3,7 +3,7 @@
 // cold Playwright script per step. Times what an agent pays: spawn the CLI, wait for exit.
 //
 //   node test/bench/run.js [--quick] [--n 15] [--cold-n 7] [--only surf-node,agent-browser]
-//                          [--skip-wiki] [--no-write]
+//                          [--tasks t1b,t5a] [--skip-wiki] [--no-write]
 //
 // Writes test/bench/results.md and test/bench/results.json. Touches nothing outside test/bench/
 // except SURF_HOME dirs and temp files under the OS temp dir.
@@ -31,6 +31,7 @@ const N_WARM = Number(opt('n', QUICK ? 4 : 15));
 const N_COLD = Number(opt('cold-n', QUICK ? 3 : 7));
 const ONLY = opt('only', '') ? opt('only').split(',') : null;
 const SKIP_WIKI = has('skip-wiki');
+const TASKS = opt('tasks', '') ? opt('tasks').split(',') : null; // e.g. --tasks t1b,t5a writes results-partial.md
 
 // ---------- chrome + machine ----------
 function findChrome() {
@@ -70,21 +71,25 @@ function versionOf(file, args) {
 
 // ---------- exec ----------
 function exec(file, args, env, timeoutMs = 90000) {
+  // Time stops at process exit, not at stream close: some daemon-spawning CLIs leave a background
+  // process holding the stdout pipe, and waiting for EOF would measure that process, not the CLI.
   return new Promise((resolve) => {
     const t0 = process.hrtime.bigint();
     let out = '', err = '', done = false;
-    const fin = (code, extra = '') => {
+    const fin = (code, ms, extra = '') => {
       if (done) return; done = true; clearTimeout(to);
-      resolve({ ms: Number(process.hrtime.bigint() - t0) / 1e6, code, out, err: err + extra });
+      // short grace so output already written to the pipe is read
+      setTimeout(() => resolve({ ms, code, out, err: err + extra }), 40);
     };
     let p;
     try { p = spawn(file, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { return resolve({ ms: 0, code: -1, out: '', err: String(e) }); }
-    const to = setTimeout(() => { try { p.kill(); } catch {} fin(-2, 'timeout'); }, timeoutMs);
+    const elapsed = () => Number(process.hrtime.bigint() - t0) / 1e6;
+    const to = setTimeout(() => { try { p.kill(); } catch {} fin(-2, elapsed(), 'timeout'); }, timeoutMs);
     p.stdout.on('data', (d) => (out += d));
     p.stderr.on('data', (d) => (err += d));
-    p.on('error', (e) => fin(-1, String(e)));
-    p.on('close', (code) => fin(code));
+    p.on('error', (e) => fin(-1, elapsed(), String(e)));
+    p.on('exit', (code) => fin(code, elapsed()));
   });
 }
 
@@ -240,7 +245,7 @@ async function main() {
   const tools = buildTools();
   const shot = (t, i, tag = '') => path.join(TMP, `shot-${t.id}-${tag}${i}.png`).replace(/\\/g, '/');
   const info = {
-    date: new Date().toISOString().slice(0, 10),
+    date: new Date().toLocaleDateString('en-CA'),
     cpu: os.cpus()[0].model.trim(), cores: os.cpus().length,
     ram: `${(os.totalmem() / 2 ** 30).toFixed(1)} GB`,
     os: `${os.type()} ${os.release()} ${os.arch()}`, node: process.version,
@@ -394,13 +399,13 @@ async function main() {
       },
     });
 
-    for (const task of tasks) await runTask(task, tools);
+    for (const task of tasks) if (!TASKS || TASKS.includes(task.id)) await runTask(task, tools);
 
     // ---- report ----
     const md = report({ info, tools, tasks, base, notes });
     if (!has('no-write')) {
-      fs.writeFileSync(path.join(HERE, 'results.md'), md);
-      fs.writeFileSync(path.join(HERE, 'results.json'), JSON.stringify({ info, results, notes }, (k, v) => (v instanceof Set ? [...v] : (k === 'out' ? undefined : v)), 1));
+      fs.writeFileSync(path.join(HERE, TASKS ? 'results-partial.md' : 'results.md'), md);
+      fs.writeFileSync(path.join(HERE, TASKS ? 'results-partial.json' : 'results.json'), JSON.stringify({ info, results, notes }, (k, v) => (v instanceof Set ? [...v] : (k === 'out' ? undefined : v)), 1));
     }
     process.stdout.write(md);
   } finally {
