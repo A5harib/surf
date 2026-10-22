@@ -16,8 +16,10 @@ Each line: the change, how it was found, the measured effect.
 - **Person mode for `surf show`**. Plain Chrome with no debug port, so strict sign-in pages see a normal browser.
 - **Fast actions** (`src/fastact.js`). Perf agent profiled each step: Playwright stability check about 30ms, settle 63ms. Direct CDP click and `Input.insertText`, event-driven settle. Click 109 to 39ms daemon time, fill 93 to 12ms.
 - **Fast mode** (`surf fast lite`). CDP `Network.setBlockedURLs`, so blocked requests never reach Node. Ad-heavy pages about half the bytes.
+- **Taskbar in headless --screen-info** (`workAreaBottom=40`). Stealth A/B (test/stealth/results.md): CreepJS like-headless 31% to 25%, same as a real window. Headed off-screen was tried as the default and lost: Reddit walled it 2/2, headless passed 8/8.
+- **UA override survives daemon restart**. Reattach used to drop the client-hint override.
 - **SURF_OFFSCREEN=1 for tests**. User disliked windows popping up; every test sets it.
 
-Still open (see `test/qa/round2.md`): Claude.ai Google sign-in never completes (likely FedCM), Amazon add-to-cart checkpoint, Daraz renderer blocked, Gmail SPA stale views.
+Still open (see `test/qa/round2.md`): Claude.ai Google sign-in never completes (likely FedCM), Amazon add-to-cart checkpoint, Gmail SPA stale views.
 
 Related: [[github-login]]

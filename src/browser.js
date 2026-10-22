@@ -30,6 +30,11 @@ const OFFSCREEN = process.env.SURF_OFFSCREEN ? ['--window-position=-32000,-32000
   '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'] : [];
 // Window minus viewport in headless new mode. Right on Windows; elsewhere we measure after connecting and fix up.
 const FRAME = WIN ? [16, 95] : [0, 0];
+// Headless reports a screen with no taskbar (availHeight == height), which CreepJS counts as a headless
+// trait. A 40px work-area inset like a real Windows desktop took "like headless" from 31% to 25%, the
+// same score a real headed window gets. A headed window parked off-screen scored no better and Reddit
+// walled it 2/2 while headless passed 8/8 (test/stealth/results.md), so headless stays.
+const SCREEN = '--screen-info={1920x1080 workAreaBottom=40}';
 
 // A port nobody holds right now. Tiny race until Chrome binds it; launch retries on failure.
 const freePort = () => new Promise((resolve, reject) => {
@@ -415,6 +420,8 @@ export class Session {
   }
 
   // Make the page area exactly 1280x800 whatever the OS draws around it.
+  // This evaluates on about:blank before any site loads. Measured harmless: test/stealth mode c skipped it
+  // and scored the same on every site. Page.getLayoutMetrics instead under-reported on a real profile.
   async #fitViewport() {
     try {
       const page = this.context.pages()[0];
@@ -424,6 +431,11 @@ export class Session {
       const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget');
       await cdp.send('Browser.setWindowBounds', { windowId, bounds: { width: bounds.width + VIEW.w - iw, height: bounds.height + VIEW.h - ih } });
       await cdp.detach();
+      // The renderer learns the new size a beat later; without this the first command could still see the old one.
+      for (let t = Date.now(); Date.now() - t < 1000; await sleep(25)) {
+        const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
+        if (w === VIEW.w && h === VIEW.h) break;
+      }
     } catch {}
   }
 
@@ -461,7 +473,7 @@ export class Session {
     if (!headed) {
       args.push('--headless=new', '--hide-scrollbars', '--mute-audio',
         `--window-size=${VIEW.w + FRAME[0]},${VIEW.h + FRAME[1]}`,
-        '--screen-info={1920x1080}'); // headless reports an 800x600 monitor otherwise
+        SCREEN); // headless reports an 800x600 monitor otherwise
       const v = chromeVersion(exe);
       if (v) args.push(`--user-agent=${headlessUA(v)}`);
       this.ua = v ? uaOverride(v) : null;
@@ -505,6 +517,8 @@ export class Session {
     const found = (st?.port && await wsFor(st.port)) || readPort();
     if (!found || !await listening(found.port)) return false;
     const ours = st?.port === found.port;
+    // The old daemon's per-page UA override died with its CDP sessions; set it up again before pages are tracked.
+    if (!(ours && st.headed)) { try { const v = chromeVersion(findChrome()); this.ua = v ? uaOverride(v) : null; } catch {} }
     try { await this.#connect(found.ws, ours && !!st.headed, ours && alive(st.pid) ? st.pid : null, found.port); } catch { return false; }
     this.startedAt = (ours && st.started) || Date.now();
     this.reattached = true;
