@@ -8,6 +8,7 @@ LOOK
   surf find <query>                where is "sign in"? exact name first, then partial, then plain text
   surf links [filter]              every link as: text -> url
   surf text [target] | html [target] [--out f]        page text, or outer HTML
+                                   Google Docs, Sheets, Slides: text prints the export (--dom: the page)
   surf screenshot [file] [--full] [--max-height N] [--el target] [--scale 0.5] [--jpeg]
   surf marks [file]                screenshot with @ref boxes drawn on it
   surf pdf [file]                  page as PDF (headless only)

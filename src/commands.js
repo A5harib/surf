@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as snap from './snapshot.js';
 import * as fast from './fastact.js';
+import * as sites from './sites.js';
 import { SHOTS, HOME, PROFILE } from './paths.js';
 
 // Sibling modules are optional: a missing or broken one must not stop the daemon booting.
@@ -1015,7 +1016,10 @@ export const commands = {
   async text(s, [sel], f) {
     const page = await s.page();
     if (sel) return (await target(s, sel, f)).innerText();
-    return snap.pageText(page, f);
+    const site = f.dom ? null : await sites.siteText(page, f); // canvas apps (Google Docs) read through their export
+    if (typeof site === 'string') return site;
+    const out = await snap.pageText(page, f);
+    return site ? `${site.note}\n${out}` : out;
   },
 
   async html(s, [sel], f) {

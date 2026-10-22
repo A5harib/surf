@@ -25,6 +25,7 @@
 7. `tabs` and `navigated ->` print multi-kilobyte OAuth URLs; truncate to ~100 chars.
 8. Claude.ai Google sign-in: handle FedCM dialogs over CDP (`FedCm.enable`, `dialogShown`, `selectAccount`).
 9. Gmail compose: investigate why the full-screen compose had no Send/body refs.
+   Fixed: the compose window sits under `visibility:hidden` wrappers and sets `visibility:visible`; the walk stopped at the first hidden wrapper.
 10. Snapshot: file inputs should read as file inputs; parabank fields show `customer.firstName` instead of the "First Name:" label; saucedemo image and title links both get refs with the same name.
 
 ## Google apps run (a5-google profile, subagent)
@@ -40,3 +41,4 @@ More surf bugs:
 14. `find` fails on labels with unicode shortcut text ("Discard draft") and can't match plain text.
 15. `snap` doesn't show a contenteditable's text; an `eval` returning "" prints nothing.
 16. Google Docs canvas text is invisible to `text`; `/export?format=txt` through eval works.
+    Fixed: `src/sites.js` makes `text` print the export for Docs (txt), Sheets (csv, current gid) and Slides (txt).
