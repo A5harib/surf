@@ -12,7 +12,7 @@ export const DAEMON = path.join(path.dirname(fileURLToPath(import.meta.url)), 'd
 // Flags that take a value. Must stay in sync with VALUE_FLAGS in client/src/main.rs.
 // A value flag only consumes the next word if that word is not itself a --flag,
 // so `wait --load --timeout 5` reads as load=true, timeout=5.
-const VALUE_FLAGS = new Set(['profile', 'session', 'out', 'timeout', 'wait', 'frame', 'button', 'max', 'delay', 'type', 'quality', 'url', 'text', 'el', 'gone', 'load', 'filter', 'scale', 'max-height'])
+const VALUE_FLAGS = new Set(['profile', 'session', 'out', 'timeout', 'wait', 'frame', 'button', 'max', 'delay', 'type', 'quality', 'url', 'text', 'el', 'gone', 'load', 'filter', 'scale', 'max-height', 'agent'])
 
 export function parse(argv) {
   const args = [];
@@ -58,6 +58,14 @@ export function profileName(flag) {
   if (flag === true) throw new Error('--profile needs a name, e.g. --profile work');
   const n = flag || process.env.SURF_PROFILE || process.env.SURF_SESSION || readCurrent() || 'default';
   if (!NAME_RE.test(n)) throw new Error(`bad profile name "${n}". Use letters, digits, dot, dash or underscore (max 40).`);
+  return n;
+}
+
+// --agent, then SURF_AGENT. Empty means no id: the old shared current tab.
+export function agentName(flag) {
+  if (flag === true) throw new Error('--agent needs a name, e.g. --agent research');
+  const n = flag || process.env.SURF_AGENT || '';
+  if (n && !NAME_RE.test(n)) throw new Error(`bad agent name "${n}". Use letters, digits, dot, dash or underscore (max 40).`);
   return n;
 }
 
@@ -120,21 +128,22 @@ export async function ensureDaemon(paths, opts = {}) {
 
 // cmds: [{cmd, args, flags}]. Returns [{ok, out, error, ms, notice?}].
 // Host is 127.0.0.1:<port> and there is no Origin header, which the daemon requires.
-export async function send(st, cmds) {
-  const r = await request(st, 'POST', '/run', JSON.stringify({ cmds }));
+// agent: the caller's id (--agent / SURF_AGENT). Each id gets its own tabs; none means the shared lane.
+export async function send(st, cmds, agent) {
+  const r = await request(st, 'POST', '/run', JSON.stringify(agent ? { cmds, agent } : { cmds }));
   if (r.status !== 200) throw Object.assign(new Error(`daemon refused the request (HTTP ${r.status})`), { status: r.status });
   try { return JSON.parse(r.body).results; } catch { throw new Error('daemon sent a malformed reply, see daemon.log'); }
 }
 
 // Warm path is one request. Only a refused connection or a stale token (the request never ran)
 // falls back to the slow path of probing and spawning; any other failure is real and is thrown.
-export async function call(paths, cmds) {
+export async function call(paths, cmds, agent = agentName()) {
   const st = readState(paths);
   if (st) {
-    try { return await send(st, cmds); } catch (e) {
+    try { return await send(st, cmds, agent); } catch (e) {
       if (e.code !== 'ECONNREFUSED' && e.status !== 403) throw e;
     }
   }
   // `show` replaces the browser with a plain one, so a fresh daemon should not boot headless Chrome first.
-  return send(await ensureDaemon(paths, { lazy: cmds[0]?.cmd === 'show' }), cmds);
+  return send(await ensureDaemon(paths, { lazy: cmds[0]?.cmd === 'show' }), cmds, agent);
 }

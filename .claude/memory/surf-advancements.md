@@ -16,6 +16,7 @@ Each line: the change, how it was found, the measured effect.
 - **Person mode for `surf show`**. Plain Chrome with no debug port, so strict sign-in pages see a normal browser.
 - **Fast actions** (`src/fastact.js`). Perf agent profiled each step: Playwright stability check about 30ms, settle 63ms. Direct CDP click and `Input.insertText`, event-driven settle. Click 109 to 39ms daemon time, fill 93 to 12ms.
 - **Fast mode** (`surf fast lite`). CDP `Network.setBlockedURLs`, so blocked requests never reach Node. Ad-heavy pages about half the bytes.
+- **Several agents per profile** (`src/multi.js`, `SURF_AGENT`). Each id gets its own tabs and lane; globals refused while another agent is busy. Found by agents switching each other's tab on a shared profile. On a5h-multi, Gmail + GitHub + Google search: 3.6s per round in parallel vs 8.5s serial, 0 wrong-page reads in 30.
 - **SURF_OFFSCREEN=1 for tests**. User disliked windows popping up; every test sets it.
 
 Still open (see `test/qa/round2.md`): Claude.ai Google sign-in never completes (likely FedCM), Amazon add-to-cart checkpoint, Daraz renderer blocked, Gmail SPA stale views.

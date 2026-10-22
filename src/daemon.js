@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { HOME, STATE, LOCK } from './paths.js';
 import { Session, PERSON_MSG } from './browser.js';
 import { run } from './commands.js';
+import { Agents, AGENT_RE } from './multi.js';
 
 const stamp = () => `[${new Date().toISOString()}]`;
 const alive = (pid) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -48,7 +49,8 @@ const session = new Session();
 const started = Date.now();
 const idleMs = (Number(process.env.SURF_IDLE_MINUTES) || 0) * 60000;
 const debug = !!process.env.SURF_DEBUG;
-let queue = Promise.resolve();
+// Each agent id gets its own tabs and lane; requests with no id share one lane, the old single queue.
+const agents = new Agents(session, { idleMs: (Number(process.env.SURF_AGENT_IDLE_MINUTES) || 15) * 60000 });
 let lastActive = Date.now();
 let inflight = 0;
 let port = 0;
@@ -89,7 +91,7 @@ const hooks = process.env.SURF_TEST_HOOKS ? {
   _headless: () => session.relaunch(false).then(() => 'headless'),
 } : {};
 
-async function execAll(cmds) {
+async function execAll(cmds, s = session) {
   const results = [];
   let stopping = false;
   for (const c of cmds) {
@@ -97,14 +99,15 @@ async function execAll(cmds) {
     try {
       if (c.cmd === 'status' && session.launching) await session.launching.catch(() => {}); // let a startup adoption finish so status tells the truth
       if (!PERSON_OK.has(c.cmd) && !hooks[c.cmd] && session.personActive()) throw new Error(PERSON_MSG);
+      if (s.agent && c.cmd !== 'status' && c.cmd !== 'dialog') await s.page(); // an agent's first command opens its own tab
       let out;
       if (hooks[c.cmd]) out = await hooks[c.cmd](c.args || []);
-      else try { out = await run(session, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} }); } catch (e) {
+      else try { out = await run(s, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} }); } catch (e) {
         // Chrome died under the command. If it really is gone, ensure() relaunches it, so try once more.
         if (!/closed|disconnected|Connection terminated/i.test(e?.message || '')) throw e;
         await new Promise((r) => setTimeout(r, 150));
         if (session.alive()) throw e;
-        out = await run(session, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} });
+        out = await run(s, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} });
       }
       const r = { ok: true, out, ms: Date.now() - t0 };
       const notice = session.takeNotice();
@@ -148,17 +151,25 @@ const server = http.createServer(async (req, res) => {
     if (size > MAX_BODY) { res.writeHead(413); res.end(); req.destroy(); return; }
     chunks.push(chunk);
   }
-  let cmds;
-  try { cmds = JSON.parse(Buffer.concat(chunks).toString('utf8')).cmds; if (!Array.isArray(cmds)) throw 0; } catch { res.writeHead(400); res.end(); return; }
+  let cmds, agent;
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    cmds = body.cmds; agent = body.agent || '';
+    if (!Array.isArray(cmds) || typeof agent !== 'string') throw 0;
+  } catch { res.writeHead(400); res.end(); return; }
   inflight++;
-  const job = queue.then(() => execAll(cmds));
-  queue = job.catch(() => {});
   let done;
-  try { done = await job; } finally { inflight--; lastActive = Date.now(); }
+  try {
+    if (agent && !AGENT_RE.test(agent)) done = { results: [{ ok: false, error: `bad agent id "${agent.slice(0, 50)}". Use letters, digits, dot, dash or underscore (max 40).`, ms: 0 }] };
+    else {
+      const r = await agents.schedule(agent, cmds, (s) => execAll(cmds, s));
+      done = r.refused ? { results: [{ ok: false, error: r.refused, ms: 0 }] } : r;
+    }
+  } finally { inflight--; lastActive = Date.now(); }
   const out = JSON.stringify({ results: done.results });
   res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(out) });
   res.end(out);
-  if (debug) console.log(stamp(), `req ${cmds.map((c) => c.cmd).join(' ')} total ${(performance.now() - t0).toFixed(1)}ms run ${done.results.map((r) => r.ms).join('+')}ms`);
+  if (debug) console.log(stamp(), `req${agent ? ` [${agent}]` : ''} ${cmds.map((c) => c.cmd).join(' ')} total ${(performance.now() - t0).toFixed(1)}ms run ${done.results.map((r) => r.ms).join('+')}ms`);
   if (done.stopping) setTimeout(() => process.exit(0), 20);
 });
 server.on('connection', (s) => s.setNoDelay(true)); // small request/response pairs: Nagle would add tens of ms on localhost

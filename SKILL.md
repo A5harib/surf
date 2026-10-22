@@ -24,7 +24,7 @@ calls and keeps the user's logins. The first command starts it; never start or s
 - Refs survive small changes. If one is gone, run `surf snap` again.
 - Known steps go in one call: `surf batch "fill @e1 a@b.co ;; fill @e2 pw ;; click @e3 --diff"`.
 - Wait on conditions, not sleeps: `surf wait --text "Done"`, `--url "**/dashboard"`, `--gone @e4`.
-- One command at a time per profile. Tabs count from 1: `surf tabs`, `surf tab 2`.
+- Tabs count from 1: `surf tabs`, `surf tab 2`.
 - Dialogs are accepted for you and reported. Downloads are saved and their path printed.
 - Heavy ad pages: `surf fast lite` blocks ads and trackers (never login or payment hosts).
 
@@ -46,6 +46,12 @@ Never ask for a password and never type one the user did not give you for this t
   `hint:` line when it sees one): run `surf handoff "what the person should do" --url "**/next-page"`.
   It shows the page to the person, waits until they finish, then hands it back to you.
   Give the shell call a long timeout (up to 10 min) or run it in the background.
+
+## Several agents at once
+
+Set `SURF_AGENT` to a unique name (or pass `--agent <name>`), e.g. `SURF_AGENT=research surf open x.com`.
+Each name gets its own tabs, so parallel agents can share one logged-in profile without switching
+each other's page. Without a name, all callers share one current tab: run one command at a time.
 
 ## Profiles
 

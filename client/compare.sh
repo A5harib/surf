@@ -87,7 +87,9 @@ case_ "session env"         "SURF_SESSION=envs \$S open example.com; SURF_SESSIO
 case_ "session bare flag"   "\$S url --session"
 case_ "status stopped"      "\$S status; \$S --session nosuch status" "\$S stop; true; settle"
 case_ "status running"      "$OPEN >/dev/null; \$S status"
-case_ "stop twice"          "\$S stop; settle; \$S stop; settle" "\$S url"
+case_ "agent flag and env"  "\$S --agent cmpa open example.com; \$S --agent=cmpa tabs; SURF_AGENT=cmpa \$S url; SURF_AGENT=cmpb \$S tabs; \$S --agent cmpa tabs --all --json"
+case_ "bad agent"           "\$S --agent 'a b' url; \$S url --agent; SURF_AGENT=../x \$S url; \$S --agent= url"
+case_ "stop twice"         "\$S stop; settle; \$S stop; settle" "\$S url"
 if [ ! -f src/agents.js ]; then case_ "missing agents.js" "\$S do hi; \$S setup"; fi
 if [ ! -f src/mcp.js ]; then case_ "missing mcp.js" "\$S mcp"; fi
 

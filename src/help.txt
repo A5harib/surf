@@ -46,6 +46,7 @@ BROWSER
   surf handoff [message] [--url glob] [--text s] [--gone target] [--timeout s]
                                    a person does one step in a visible window, you wait
   surf status | stop
+  surf tabs --all                  every tab with the agent that owns it
   surf batch "open x.com ;; snap"  many commands, one call (or pipe lines on stdin)
 
 SIGN-IN WALLS AND HANDOFF
@@ -64,6 +65,14 @@ SIGN-IN WALLS AND HANDOFF
   Each hint shows once per wall, not on every click.
   OAuth popups ("Sign in with Google") become the current tab. When the popup closes you get
     popup closed, back to tab 1 -> https://app.example/dashboard
+
+SEVERAL AGENTS ON ONE PROFILE
+  Give each agent its own name: SURF_AGENT=research (or --agent research on any command).
+  Each name gets its own tabs and current tab, so agents never switch each other's page;
+  its first command opens its tab, and tabs shows only its own. Different agents run at the
+  same time, one agent's commands run in order. show, hide, handoff, fast and stop affect
+  everyone, so they are refused while another agent is mid-command. Tabs of an agent idle
+  for 15 minutes are closed (SURF_AGENT_IDLE_MINUTES). No name: one shared tab, as before.
 
 PROFILES (each is a separate Chrome with its own logins; several can run at once)
   surf profile                     list profiles, * marks the one in use

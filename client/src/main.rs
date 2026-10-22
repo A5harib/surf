@@ -17,7 +17,7 @@ type Flags = Map<String, Value>;
 // Must stay in sync with VALUE_FLAGS in src/client.js (which bin/surf.js uses).
 const VALUE_FLAGS: &[&str] = &[
     "profile", "session", "out", "timeout", "wait", "frame", "button", "max", "delay", "type", "quality", "url", "text", "el",
-    "gone", "load", "filter", "scale", "max-height",
+    "gone", "load", "filter", "scale", "max-height", "agent",
 ];
 
 // Used when help.txt is not next to daemon.js (e.g. the exe was copied elsewhere).
@@ -188,6 +188,19 @@ fn valid_name(n: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
         && n.len() <= 40
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Same as `agentName` in src/client.js: --agent, then SURF_AGENT, else no id (the shared current tab).
+fn agent_name(flag: Option<&Value>) -> Res<String> {
+    let n = match flag {
+        Some(Value::Bool(true)) => return Err("--agent needs a name, e.g. --agent research".into()),
+        Some(Value::String(s)) if !s.is_empty() => s.clone(),
+        _ => env_nonempty("SURF_AGENT").unwrap_or_default(),
+    };
+    if !n.is_empty() && !valid_name(&n) {
+        return Err(format!("bad agent name \"{n}\". Use letters, digits, dot, dash or underscore (max 40)."));
+    }
+    Ok(n)
 }
 
 /// Same order as `profileName` in src/client.js: flag, SURF_PROFILE, SURF_SESSION, `<base>/current`, "default".
@@ -418,8 +431,8 @@ fn ensure_daemon(home: &Path, state: &Path, lazy: bool) -> Res<Endpoint> {
 
 /// Posts the commands. Skips the separate health probe: a refused connection or a 403
 /// means nothing ran, so only then do we pay for the slow start-up path.
-fn send(home: &Path, state: &Path, cmds: &[Value]) -> Res<Value> {
-    let body = json!({ "cmds": cmds }).to_string();
+fn send(home: &Path, state: &Path, cmds: &[Value], agent: &str) -> Res<Value> {
+    let body = if agent.is_empty() { json!({ "cmds": cmds }) } else { json!({ "cmds": cmds, "agent": agent }) }.to_string();
     let post = |ep: &Endpoint, s: TcpStream| exchange(s, ep, "POST", "/run", Some(&body)).map_err(|_| "fetch failed".to_string());
     let mut reply = None;
     if let Some(ep) = read_state(state).as_ref().and_then(endpoint) {
@@ -565,6 +578,9 @@ fn run() -> Res<i32> {
     if let Some(code) = run_local(&cmd, &argv, explicit) {
         return code;
     }
+    // `surf do --agent codex` (local) means something else; only daemon commands take an agent id.
+    let agent = agent_name(flags.get("agent"))?;
+    flags.shift_remove("agent");
     let state = home.join("daemon.json");
     if cmd == "stop" && read_state(&state).is_none() {
         write_out(b"not running\n");
@@ -596,7 +612,7 @@ fn run() -> Res<i32> {
         vec![json!({ "cmd": cmd, "args": args, "flags": flags })]
     };
 
-    let reply = send(&home, &state, &cmds)?;
+    let reply = send(&home, &state, &cmds, &agent)?;
     let Some(results) = reply["results"].as_array() else {
         return Err("daemon sent a malformed reply, see daemon.log".into());
     };
