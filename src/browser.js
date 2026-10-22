@@ -5,7 +5,9 @@
 // Flags we refuse, and why:
 //   --disable-blink-features=AutomationControlled  hides navigator.webdriver but makes Chrome
 //       show the yellow "unsupported command-line flag" bar (it also eats 56px of viewport).
-//       We patch webdriver with an init script instead.
+//   --remote-debugging-port=0  sets navigator.webdriver to true (MDN), which is what makes Google
+//       refuse sign-in. A fixed free port leaves it false with Chrome's own native getter, so there
+//       is no init-script patch to detect (an arrow-function getter made BrowserScan say "Robot").
 //   --enable-automation / --no-sandbox / --password-store=basic / --use-mock-keychain
 //       automation bar, security, and what playwright.launch() adds. Never.
 //   --disable-background-networking, --disable-component-update, --disable-gpu, ...
@@ -24,7 +26,23 @@ const LOCK_FILE = path.join(PROFILE, WIN ? 'lockfile' : 'SingletonLock');
 const VIEW = { w: 1280, h: 800 };
 // Window minus viewport in headless new mode. Right on Windows; elsewhere we measure after connecting and fix up.
 const FRAME = WIN ? [16, 95] : [0, 0];
-const WEBDRIVER_OFF = `try{if(navigator.webdriver)Object.defineProperty(Navigator.prototype,'webdriver',{get:()=>false,configurable:true,enumerable:true})}catch{}`;
+
+// A port nobody holds right now. Tiny race until Chrome binds it; launch retries on failure.
+const freePort = () => new Promise((resolve, reject) => {
+  const srv = net.createServer();
+  srv.unref();
+  srv.on('error', reject);
+  srv.listen(0, '127.0.0.1', () => { const { port } = srv.address(); srv.close(() => resolve(port)); });
+});
+
+// With a fixed port Chrome may not write DevToolsActivePort, so ask the port itself.
+async function wsFor(port) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
+    if (r.ok) return { port, ws: (await r.json()).webSocketDebuggerUrl };
+  } catch {}
+  return null;
+}
 
 // Playwright costs ~400ms to import. Load it lazily so it overlaps with Chrome booting.
 let pwLoad;
@@ -340,7 +358,6 @@ export class Session {
     this.port = port;
     this.closing = false;
     browser.on('disconnected', () => this.#gone(browser));
-    await this.context.addInitScript(WEBDRIVER_OFF);
     this.context.on('page', (p) => { this.#track(p); this._cur = p; this.#snap(); });
     for (const p of this.context.pages()) this.#track(p);
     const pages = this.context.pages();
@@ -404,13 +421,17 @@ export class Session {
     try { fs.unlinkSync(PORT_FILE); } catch {}
     markClean();
     this.hist = []; this.closeAt = this.lastClose = 0;
+    const dport = await freePort();
     const args = [
       `--user-data-dir=${PROFILE}`,
-      '--remote-debugging-port=0',
+      `--remote-debugging-port=${dport}`,
       '--no-first-run',
       '--no-default-browser-check',
       '--hide-crash-restore-bubble',
       '--disable-background-mode', // closing the last window must exit Chrome, not leave it hidden in the tray
+      // Synced extensions (VPN proxies, native-messaging hosts) made headless Chrome exit seconds
+      // after start, and an agent never wants one rewriting pages. Person mode still loads them.
+      '--disable-extensions',
     ];
     if (!headed) {
       args.push('--headless=new', '--hide-scrollbars', '--mute-audio',
@@ -419,7 +440,7 @@ export class Session {
       const v = chromeVersion(exe);
       if (v) args.push(`--user-agent=${headlessUA(v)}`);
     }
-    args.push('about:blank'); // tabs are restored after attach so the webdriver patch is in place before they load
+    args.push('about:blank'); // tabs are restored after attach, once fast mode and page hooks are in place
     const T = [performance.now()];
     const mark = (n) => { if (process.env.SURF_DEBUG) T.push(n + ' ' + Math.round(performance.now() - T[0])); };
     const proc = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: !headed });
@@ -431,7 +452,7 @@ export class Session {
     // Chrome boots (~300ms) while Playwright loads (~400ms): wait for both together.
     const [, found] = await Promise.all([pw().then((c) => { mark('pw'); return c; }), (async () => {
       for (let i = 0; i < 2000; i++) {
-        const f = readPort();
+        const f = await wsFor(dport);
         if (f) { mark('port'); return f; }
         if (spawnErr) throw spawnErr;
         if (exited) throw new Error('Chrome exited before opening a debugging port. Is another Chrome using this profile? Try "surf stop".');
@@ -454,9 +475,9 @@ export class Session {
 
   // Daemon restarted and Chrome survived: take it over instead of fighting for the profile lock.
   async #attach() {
-    const found = readPort();
-    if (!found || !await listening(found.port)) return false;
     const st = readChromeState();
+    const found = (st?.port && await wsFor(st.port)) || readPort();
+    if (!found || !await listening(found.port)) return false;
     const ours = st?.port === found.port;
     try { await this.#connect(found.ws, ours && !!st.headed, ours && alive(st.pid) ? st.pid : null, found.port); } catch { return false; }
     this.startedAt = (ours && st.started) || Date.now();

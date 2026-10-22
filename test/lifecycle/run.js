@@ -177,6 +177,7 @@ async function main() {
   await until(() => !alive(d2), 5000);
   fs.rmSync(path.join(H, 'daemon.json'), { force: true });
   fs.writeFileSync(path.join(H, 'profile', 'DevToolsActivePort'), '1\n/devtools/browser/none\n');
+  fs.writeFileSync(path.join(H, 'chrome.json'), JSON.stringify({ ...cs(H), port: 1 })); // the port lives here since the fixed-port switch
   r = await surf(H, ['url']);
   times.wedged = r.ms;
   ok(r.code === 0, 'wedged Chrome: killed and relaunched', `${r.ms}ms`);
@@ -234,7 +235,7 @@ async function main() {
   // 11. person closes the visible window -> next command is headless again ----
   await surf(H, ['_headed']);
   const { chromium } = await import('playwright-core');
-  const port2 = Number(fs.readFileSync(path.join(H, 'profile', 'DevToolsActivePort'), 'utf8').split('\n')[0]);
+  const port2 = cs(H).port;
   const b = await chromium.connectOverCDP(`http://127.0.0.1:${port2}`);
   for (const p of b.contexts()[0].pages()) await p.close().catch(() => {}); // what the X button does
   await b.close().catch(() => {});
