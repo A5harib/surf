@@ -346,7 +346,7 @@ fn healthy(ep: &Endpoint) -> bool {
 
 // ---------- daemon lifecycle ----------
 
-fn spawn_daemon(home: &Path, log: &Path) -> Res<()> {
+fn spawn_daemon(home: &Path, log: &Path, lazy: bool) -> Res<()> {
     let script = daemon_script();
     if !script.exists() {
         return Err(format!("daemon script not found at {}", script.display()));
@@ -362,6 +362,9 @@ fn spawn_daemon(home: &Path, log: &Path) -> Res<()> {
         .stdin(Stdio::null())
         .stdout(log_file)
         .stderr(log_err);
+    if lazy {
+        cmd.env("SURF_LAZY", "1"); // `show` replaces headless Chrome at once, so do not boot it
+    }
     detach(&mut cmd);
     cmd.spawn().map(|_| ()).map_err(|e| format!("could not start node: {e}"))
 }
@@ -396,13 +399,13 @@ fn detach(cmd: &mut Command) {
     cmd.process_group(0);
 }
 
-fn ensure_daemon(home: &Path, state: &Path) -> Res<Endpoint> {
+fn ensure_daemon(home: &Path, state: &Path, lazy: bool) -> Res<Endpoint> {
     if let Some(ep) = read_state(state).as_ref().and_then(endpoint).filter(healthy) {
         return Ok(ep);
     }
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
     let log = home.join("daemon.log");
-    spawn_daemon(home, &log)?;
+    spawn_daemon(home, &log, lazy)?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         sleep(Duration::from_millis(25));
@@ -427,7 +430,7 @@ fn send(home: &Path, state: &Path, cmds: &[Value]) -> Res<Value> {
     let (status, bytes) = match reply {
         Some(r) => r,
         None => {
-            let ep = ensure_daemon(home, state)?;
+            let ep = ensure_daemon(home, state, cmds.first().is_some_and(|c| c["cmd"] == "show"))?;
             let s = connect(&ep).map_err(|_| "fetch failed".to_string())?;
             post(&ep, s)?
         }
@@ -495,6 +498,13 @@ fn print(results: &[Value], json_mode: bool, cmds: &[Value]) -> bool {
             };
             let tag = if many { format!("{tag} ") } else { String::new() };
             write_err(&format!("error: {tag}{msg}\n"));
+            // A lone word that is not a command may be a profile name the person has not created yet.
+            if let [only] = cmds {
+                let word = only["cmd"].as_str().unwrap_or("");
+                if msg.starts_with("unknown command \"") && valid_name(word) && only["args"].as_array().is_some_and(|a| a.is_empty()) {
+                    write_err(&format!("to open a profile with that name, create it first: surf profile new {word}\n"));
+                }
+            }
         }
     }
     all_ok
@@ -531,10 +541,20 @@ fn run_local(cmd: &str, argv: &[String], picked: Option<&str>) -> Option<Res<i32
 fn run() -> Res<i32> {
     let argv: Vec<String> = env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let (mut args, mut flags) = parse(&argv);
-    let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
-    if cmd.is_empty() || cmd == "help" || truthy(flags.get("help")) {
+    let mut cmd = if args.is_empty() { String::new() } else { args.remove(0) };
+    if cmd == "help" || truthy(flags.get("help")) {
         write_out(&help_text());
         return Ok(0);
+    }
+    // Bare `surf` opens the browser for the person; `surf <profile>` opens that profile.
+    let is_local = matches!(cmd.as_str(), "mcp" | "setup" | "do" | "profile" | "profiles");
+    if cmd.is_empty() {
+        cmd = "show".into();
+    } else if args.is_empty() && !flags.contains_key("profile") && !flags.contains_key("session")
+        && !is_local && valid_name(&cmd) && profile_home(&cmd).exists()
+    {
+        flags.insert("profile".into(), Value::String(cmd.clone()));
+        cmd = "show".into();
     }
     let pick = flags.get("profile").or(flags.get("session"));
     let name = profile_name(pick)?;

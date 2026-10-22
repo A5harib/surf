@@ -3,6 +3,8 @@
 # Usage: client/compare.sh   (builds nothing; run scripts/build-client.sh first)
 cd "$(dirname "$0")/.."
 export SURF_HOME="${SURF_HOME:-$TEMP/surf-rust}"
+export SURF_OFFSCREEN=1  # test windows open off-screen, never over the person's desktop
+export SURF_OFFSCREEN=1 # headed Chrome opens off-screen so tests never flash a window
 NODE_CLI="node bin/surf.js"
 RUST_CLI="bin/surf.exe"
 [ -f "$RUST_CLI" ] || RUST_CLI="bin/surf"
@@ -10,7 +12,7 @@ OUT="$(mktemp -d)"
 pass=0; fail=0
 
 # Daemon shutdown takes a few seconds (closing Chrome). Wait for its state file to vanish.
-settle() { local f="$SURF_HOME/${1:+profiles/$1/}daemon.json" i; for i in $(seq 1 100); do [ -f "$f" ] || break; sleep 0.2; done; sleep 1; }
+settle() { local f="$SURF_HOME/${1:+profiles/$1/}daemon.json" i; for i in $(seq 1 100); do [ -f "$f" ] || break; sleep 0.2; done; sleep 3; }
 
 # Strip the only non-deterministic field.
 norm() { sed -E 's/"ms":[0-9]+/"ms":N/g; s/daemon pid: [0-9]+/daemon pid: N/; s/chrome pid: [0-9]+, up [0-9]+s/chrome pid: N, up Ns/' "$1" > "$1.n"; }
@@ -71,8 +73,15 @@ case_ "bare --profile"      "\$S url --profile; \$S --profile; \$S help --profil
 case_ "empty --profile="    "\$S --profile= status"
 case_ "profile list"        "\$S profile; \$S profiles; \$S profile path; \$S profile path pf; \$S --profile pf profile path"
 case_ "status not running"  "\$S status; \$S --profile nosuch status; SURF_PROFILE=nosuch2 \$S status" "\$S stop; settle"
+case_ "bare surf = show"    "\$S; \$S stop; settle" "\$S stop; settle"
+case_ "flags only = show"   "\$S --profile bareflag; \$S --profile bareflag stop; settle bareflag"
+case_ "profile shortcut"    "\$S shortcut; \$S --profile shortcut status; \$S --profile shortcut stop; settle shortcut" "mkdir -p \"\$SURF_HOME/profiles/shortcut\""
+case_ "shortcut default"    "\$S default; \$S stop; settle" "\$S stop; settle"
+case_ "shortcut + flag"     "\$S shortcut --json; \$S --profile shortcut stop; settle shortcut"
+case_ "shortcut no dir"     "\$S nodirword; \$S nodirword --json"
+case_ "shortcut two words"  "\$S shortcut url"
+case_ "hint"                "\$S bogus; \$S bogus-1.x; \$S bogus arg; \$S 'not a name'; \$S batch 'bogus'; \$S batch 'bogus ;; url'; \$S bogus --json"
 case_ "help"                "\$S help"
-case_ "no args"             "\$S"
 case_ "--help"              "\$S open --help"
 case_ "session flag"        "\$S --session other open example.com; \$S --session other url; \$S --session other stop; settle other; \$S --session other stop; settle other"
 case_ "session env"         "SURF_SESSION=envs \$S open example.com; SURF_SESSION=envs \$S stop; settle envs; SURF_SESSION=envs \$S stop; settle envs"

@@ -41,7 +41,7 @@ function mkHome(name) {
 function surf(home, args, env = {}) {
   return new Promise((resolve) => {
     const t0 = performance.now();
-    const p = spawn(process.execPath, [SURF, ...args], { env: { ...process.env, SURF_HOME: home, SURF_SESSION: '', SURF_TEST_HOOKS: '1', ...env }, windowsHide: true });
+    const p = spawn(process.execPath, [SURF, ...args], { env: { ...process.env, SURF_HOME: home, SURF_SESSION: '', SURF_TEST_HOOKS: '1', SURF_OFFSCREEN: '1', ...env }, windowsHide: true });
     let out = '', err = '';
     p.stdout.on('data', (d) => (out += d));
     p.stderr.on('data', (d) => (err += d));

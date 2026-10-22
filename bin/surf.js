@@ -28,7 +28,14 @@ function print(results, json, cmds) {
       const out = r.out === undefined || r.out === '' ? '' : typeof r.out === 'string' ? r.out : JSON.stringify(r.out, null, 2);
       if (many) process.stdout.write(out ? `${tag}${out.includes('\n') ? '\n' : ' '}${out}\n` : `${tag}\n`);
       else if (out) process.stdout.write(out + '\n');
-    } else process.stderr.write(`error: ${many ? tag + ' ' : ''}${r.error}\n`);
+    } else {
+      process.stderr.write(`error: ${many ? tag + ' ' : ''}${r.error}\n`);
+      // A lone word that is not a command may be a profile name the person has not created yet.
+      const c = cmds[0];
+      if (cmds.length === 1 && typeof r.error === 'string' && r.error.startsWith('unknown command "') && NAME_RE.test(c.cmd) && !c.args.length) {
+        process.stderr.write(`to open a profile with that name, create it first: surf profile new ${c.cmd}\n`);
+      }
+    }
   });
 }
 

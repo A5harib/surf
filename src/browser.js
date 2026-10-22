@@ -24,6 +24,10 @@ const WIN = process.platform === 'win32';
 const PORT_FILE = path.join(PROFILE, 'DevToolsActivePort');
 const LOCK_FILE = path.join(PROFILE, WIN ? 'lockfile' : 'SingletonLock');
 const VIEW = { w: 1280, h: 800 };
+// SURF_OFFSCREEN=1 (tests only): "visible" windows open off-screen so test runs never cover
+// the person's desktop. The flags stop Chrome throttling a window it thinks is hidden.
+const OFFSCREEN = process.env.SURF_OFFSCREEN ? ['--window-position=-32000,-32000',
+  '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'] : [];
 // Window minus viewport in headless new mode. Right on Windows; elsewhere we measure after connecting and fix up.
 const FRAME = WIN ? [16, 95] : [0, 0];
 
@@ -283,7 +287,7 @@ export class Session {
     await this.#freeProfile();
     markClean();
     const urls = [...this.tabs.filter(restorable), ...extra];
-    const args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', '--disable-background-mode', ...urls];
+    const args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', '--disable-background-mode', ...OFFSCREEN, ...urls];
     const proc = spawn(exe, args, { detached: true, stdio: 'ignore' });
     let err; proc.on('error', (e) => { err = e; });
     proc.unref();
@@ -433,6 +437,7 @@ export class Session {
       // after start, and an agent never wants one rewriting pages. Person mode still loads them.
       '--disable-extensions',
     ];
+    if (headed) args.push(...OFFSCREEN);
     if (!headed) {
       args.push('--headless=new', '--hide-scrollbars', '--mute-audio',
         `--window-size=${VIEW.w + FRAME[0]},${VIEW.h + FRAME[1]}`,
