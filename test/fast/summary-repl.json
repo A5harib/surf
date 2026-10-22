@@ -1,0 +1,152 @@
+{
+ "ebay": {
+  "off": {
+   "dcl": 23678,
+   "load": 23965,
+   "wall": 23989,
+   "reqs": 11,
+   "blocked": 0,
+   "kb": 192,
+   "textLen": 194,
+   "refs": 2,
+   "snapLen": 555,
+   "fails": 1
+  },
+  "lite": {
+   "dcl": 23946,
+   "load": 23983,
+   "wall": 24002,
+   "reqs": 11,
+   "blocked": 0,
+   "kb": 192,
+   "textLen": 194,
+   "refs": 2,
+   "snapLen": 555,
+   "fails": 1
+  },
+  "text": {
+   "dcl": 1309,
+   "load": 23673,
+   "wall": 23678,
+   "reqs": 11,
+   "blocked": 1,
+   "kb": 192,
+   "textLen": 194,
+   "refs": 2,
+   "snapLen": 555,
+   "fails": 1
+  },
+  "lite-route": {
+   "dcl": 24030,
+   "load": 24030,
+   "wall": 24042,
+   "reqs": 11,
+   "blocked": 0,
+   "kb": 191,
+   "textLen": 194,
+   "refs": 2,
+   "snapLen": 555,
+   "fails": 0
+  }
+ },
+ "oldreddit": {
+  "off": {
+   "dcl": 1098,
+   "load": 10183,
+   "wall": 10192,
+   "reqs": 43,
+   "blocked": 0,
+   "kb": 863,
+   "textLen": 389,
+   "refs": 1,
+   "snapLen": 216,
+   "fails": 0
+  },
+  "lite": {
+   "dcl": 1066,
+   "load": 10326,
+   "wall": 10332,
+   "reqs": 41,
+   "blocked": 1,
+   "kb": 863,
+   "textLen": 389,
+   "refs": 1,
+   "snapLen": 216,
+   "fails": 0
+  },
+  "text": {
+   "dcl": 1082,
+   "load": 9625,
+   "wall": 9630,
+   "reqs": 39,
+   "blocked": 3,
+   "kb": 859,
+   "textLen": 389,
+   "refs": 1,
+   "snapLen": 216,
+   "fails": 0
+  },
+  "lite-route": {
+   "dcl": 1110,
+   "load": 11353,
+   "wall": 11368,
+   "reqs": 43,
+   "blocked": 0,
+   "kb": 865,
+   "textLen": 389,
+   "refs": 1,
+   "snapLen": 216,
+   "fails": 0
+  }
+ },
+ "cnn": {
+  "off": {
+   "dcl": 2185,
+   "load": 30000,
+   "wall": 30008,
+   "reqs": 439,
+   "blocked": 0,
+   "kb": 15115,
+   "textLen": 8569,
+   "refs": 104,
+   "snapLen": 15147,
+   "fails": 3
+  },
+  "lite": {
+   "dcl": 1820,
+   "load": 30000,
+   "wall": 30006,
+   "reqs": 242,
+   "blocked": 51,
+   "kb": 7744,
+   "textLen": 8596,
+   "refs": 104,
+   "snapLen": 15145,
+   "fails": 3
+  },
+  "text": {
+   "dcl": 1740,
+   "load": 30000,
+   "wall": 30007,
+   "reqs": 252,
+   "blocked": 109,
+   "kb": 6582,
+   "textLen": 8596,
+   "refs": 104,
+   "snapLen": 15145,
+   "fails": 3
+  },
+  "lite-route": {
+   "dcl": 1652,
+   "load": 22925,
+   "wall": 22931,
+   "reqs": 262,
+   "blocked": 48,
+   "kb": 8473,
+   "textLen": 8512,
+   "refs": 104,
+   "snapLen": 15145,
+   "fails": 0
+  }
+ }
+}

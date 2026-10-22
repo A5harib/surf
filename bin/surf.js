@@ -36,18 +36,22 @@ async function main() {
     process.stdout.write(fs.readFileSync(path.join(path.dirname(DAEMON), 'help.txt'), 'utf8'));
     return;
   }
-  const paths = resolve(flags.session);
+  const pick = flags.profile ?? flags.session;
+  const paths = resolve(pick);
+  delete flags.profile;
   delete flags.session;
 
   // Local commands: run a sibling script with the raw argv, no daemon involved.
-  const LOCAL = { mcp: 'mcp.js', setup: 'agents.js', do: 'agents.js' };
+  const LOCAL = { mcp: 'mcp.js', setup: 'agents.js', do: 'agents.js', profile: 'profiles.js', profiles: 'profiles.js' };
   if (LOCAL[cmd]) {
     const script = path.join(path.dirname(DAEMON), LOCAL[cmd]);
     if (!fs.existsSync(script)) throw new Error(`${script} not found`);
     const raw = process.argv.slice(2);
     const rest = raw.slice(raw.indexOf(cmd) + 1);
-    const argv = cmd === 'mcp' ? rest : [cmd, ...rest];
-    const child = spawn(process.execPath, [script, ...argv], { stdio: 'inherit', env: { ...process.env, SURF_HOME: paths.home, SURF_SESSION: '' } });
+    const argv = LOCAL[cmd] === 'agents.js' ? [cmd, ...rest] : rest;
+    // Keep SURF_HOME as the base dir (profiles live under it); pass an explicit --profile down by name.
+    const env = pick ? { ...process.env, SURF_PROFILE: paths.name, SURF_SESSION: '' } : process.env;
+    const child = spawn(process.execPath, [script, ...argv], { stdio: 'inherit', env });
     await new Promise((r) => child.on('exit', (code) => { process.exitCode = code ?? 1; r(); }));
     return;
   }
@@ -56,7 +60,7 @@ async function main() {
   // status must not boot a browser just to report that none is running.
   if (cmd === 'status') {
     const st = readState(paths);
-    if (!st || !await healthy(st)) { console.log(`browser: not running\nhome: ${paths.home}`); return; }
+    if (!st || !await healthy(st)) { console.log(`browser: not running\nprofile: ${paths.name}\nhome: ${paths.home}`); return; }
   }
 
   let cmds;

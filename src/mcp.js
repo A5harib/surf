@@ -138,7 +138,7 @@ const asText = (out) => (typeof out === 'string' ? out : JSON.stringify(out, nul
 async function callTool(name, args) {
   const p = plan(name, args || {});
   if (!p) return null;
-  const paths = resolve(process.env.SURF_SESSION);
+  const paths = resolve();
   // "stop" on a daemon that is not running should not start one just to stop it.
   if (p.cmds.length === 1 && p.cmds[0].cmd === 'stop' && !readState(paths)) return { content: [text('not running')] };
   const results = await call(paths, p.cmds);
@@ -225,7 +225,7 @@ export function serve() {
     else onMessage(msg);
   });
   rl.on('close', () => log('stdin closed'));
-  log(`ready, home ${resolve(process.env.SURF_SESSION).home}`);
+  log(`ready, profile ${resolve().name} at ${resolve().home}`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) serve();

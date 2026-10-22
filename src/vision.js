@@ -14,7 +14,10 @@ import path from 'node:path';
 import { snapshot, resolveRef } from './snapshot.js';
 import { SHOTS } from './paths.js';
 
-const REF_LINE = /^\s*@((?:f\d+)?e\d+)\s+(\S+)(?:\s+"(.*?)"(?=\s+(?:\[|value=|placeholder=|type=|options=|->)|\s*$))?/;
+// Snapshot lines can carry several refs: `@e3 button "Save"` at line start, inline links
+// `@e5[text]` or `@e5[text](host/path)`, and inline controls `[@e6 button "Buy"]`.
+// Groups: 1 id, 2 inline link name, 3 role, 4 name. Format owned by src/snapshot.js.
+const REF_RE = /@((?:f\d+)?e\d+)(?:\[([^\]]*)\]|\s+(\S+)(?:\s+"(.*?)"(?=\s+\[|\s+value=|\s+placeholder=|\s+type=|\s+options=|\s+->|\]|\s*$))?)/g;
 
 // Last marks per page, so refAt can resolve elements inside iframes by position.
 const lastMarks = new WeakMap();
@@ -23,10 +26,11 @@ export function parseRefs(text) {
   const out = [];
   const seen = new Set();
   for (const line of String(text).split('\n')) {
-    const m = REF_LINE.exec(line);
-    if (!m || seen.has(m[1])) continue;
-    seen.add(m[1]);
-    out.push({ ref: m[1], role: m[2], name: m[3] || '' });
+    for (const m of line.matchAll(REF_RE)) {
+      if (seen.has(m[1])) continue;
+      seen.add(m[1]);
+      out.push(m[2] !== undefined ? { ref: m[1], role: 'link', name: m[2] } : { ref: m[1], role: m[3] || '', name: m[4] || '' });
+    }
   }
   return out;
 }

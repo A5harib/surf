@@ -3,16 +3,16 @@
 // is what an agent pays per call.
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { resolveHome } from './paths.js';
 
 export const DAEMON = path.join(path.dirname(fileURLToPath(import.meta.url)), 'daemon.js');
 // Flags that take a value. Must stay in sync with VALUE_FLAGS in client/src/main.rs.
 // A value flag only consumes the next word if that word is not itself a --flag,
 // so `wait --load --timeout 5` reads as load=true, timeout=5.
-const VALUE_FLAGS = new Set(['session', 'out', 'timeout', 'wait', 'frame', 'button', 'max', 'delay', 'type', 'quality', 'url', 'text', 'el', 'gone', 'load', 'filter', 'scale', 'max-height'])
+const VALUE_FLAGS = new Set(['profile', 'session', 'out', 'timeout', 'wait', 'frame', 'button', 'max', 'delay', 'type', 'quality', 'url', 'text', 'el', 'gone', 'load', 'filter', 'scale', 'max-height'])
 
 export function parse(argv) {
   const args = [];
@@ -42,11 +42,36 @@ export function splitBatch(text) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Where this session's daemon state and log live.
-export function resolve(session) {
-  const home = resolveHome(session);
-  return { home, state: path.join(home, 'daemon.json'), log: path.join(home, 'daemon.log') };
+// ---- profiles -------------------------------------------------------------
+// A profile is a whole browser: its own Chrome user-data-dir, logins, saved passwords and daemon.
+// "default" lives at the base dir itself, the rest under <base>/profiles/<name>.
+export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/; // also keeps names from escaping the base dir
+export const base = () => process.env.SURF_HOME || path.join(os.homedir(), '.surf');
+export const CURRENT = () => path.join(base(), 'current');
+
+function readCurrent() {
+  try { return fs.readFileSync(CURRENT(), 'utf8').trim(); } catch { return ''; }
 }
+
+// --profile/--session, then SURF_PROFILE/SURF_SESSION, then `surf profile use`, then "default".
+export function profileName(flag) {
+  if (flag === true) throw new Error('--profile needs a name, e.g. --profile work');
+  const n = flag || process.env.SURF_PROFILE || process.env.SURF_SESSION || readCurrent() || 'default';
+  if (!NAME_RE.test(n)) throw new Error(`bad profile name "${n}". Use letters, digits, dot, dash or underscore (max 40).`);
+  return n;
+}
+
+export const profileHome = (name) => (name === 'default' ? base() : path.join(base(), 'profiles', name));
+
+// Where this profile's daemon state and log live.
+export function resolve(flag) {
+  const name = profileName(flag);
+  const home = profileHome(name);
+  return { name, home, state: path.join(home, 'daemon.json'), log: path.join(home, 'daemon.log') };
+}
+
+// The daemon only reads SURF_HOME; clear the selectors so it cannot re-resolve to a different dir.
+export const daemonEnv = (paths) => ({ ...process.env, SURF_HOME: paths.home, SURF_SESSION: '', SURF_PROFILE: '' });
 
 export function readState(paths) {
   try { return JSON.parse(fs.readFileSync(paths.state, 'utf8')); } catch { return null; }
@@ -82,7 +107,7 @@ export async function ensureDaemon(paths) {
   try { fs.unlinkSync(paths.state); } catch {}
   const log = fs.openSync(paths.log, 'a');
   const child = spawn(process.execPath, [DAEMON], {
-    detached: true, stdio: ['ignore', log, log], windowsHide: true, env: { ...process.env, SURF_HOME: paths.home, SURF_SESSION: '' },
+    detached: true, stdio: ['ignore', log, log], windowsHide: true, env: daemonEnv(paths),
   });
   child.unref();
   fs.closeSync(log);

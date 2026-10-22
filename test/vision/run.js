@@ -100,14 +100,15 @@ try {
   console.log('  refAt inside frame:', JSON.stringify(inner));
   ok(inner.desc && !/nothing/.test(inner.desc), 'refAt reaches into the iframe');
   ok(!(await state()).overlay, 'overlay removed');
-  // Slow path: a frame-style ref resolved through resolveRef + boundingBox. The real
-  // frame refs arrive with the snapshot rewrite, so fake one that points at the iframe.
-  const snapF = (await snapshot(page, { max: 200000 })) + '\n  @f1e1 textbox "Card number"';
-  await page.evaluate(() => window.__surfRefs.set('f1e1', document.querySelector('iframe')));
-  r = await annotatedScreenshot(page, { snapshotText: snapF, path: path.join(OUT, 'frame2.png') });
-  ok(r.refs.some((x) => x.ref === '@f1e1' && x.box.width > 300), 'slow path marked a frame-style ref');
-  const inner2 = await refAt(page, 180, 140);
-  ok(inner2.ref === '@f1e1', `refAt inside iframe maps to cached frame ref: ${inner2.ref}`);
+  // Real frame refs from the snapshot: they resolve through the slow path, and their boxes
+  // must land inside the iframe's box in page coordinates.
+  const frameBox = await page.locator('iframe').first().boundingBox();
+  const fr = r.refs.find((x) => /^@f\d+e\d+$/.test(x.ref));
+  ok(fr, `snapshot issued a frame ref: ${fr?.ref}`);
+  ok(fr && fr.box.x >= frameBox.x - 1 && fr.box.y >= frameBox.y - 1 && fr.box.x + fr.box.width <= frameBox.x + frameBox.width + 1,
+    'frame ref box sits inside the iframe');
+  const inner2 = fr && await refAt(page, fr.box.x + fr.box.width / 2, fr.box.y + fr.box.height / 2);
+  ok(inner2?.ref === fr?.ref, `refAt at a frame ref's center returns it: ${inner2?.ref}`);
 
   // 5. command table
   console.log('commands');

@@ -1,0 +1,32 @@
+<!doctype html><html><head><title>Fixture</title><style>
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.ptr{cursor:pointer;padding:6px;border:1px solid #999;display:inline-block}
+.cb{opacity:0;position:absolute}
+li .del{display:none} li:hover .del{display:block}
+</style></head><body>
+<header><nav><a href="/">Home</a> <a href="/docs">Docs</a> <a href="https://other.com/x?utm_source=a&id=4">Other</a></nav></header>
+<main>
+<h1>Real heading</h1>
+<p>Some prose with a <a href="/wiki/Link">link inside</a> the sentence, and <b>bold</b>text<sup>2</sup>. <span class="sr">skip to hidden</span></p>
+<div><span>Plan 1</span><span><a href="/details">Details</a><button>Buy</button></span></div>
+<div class="ptr" onclick="1">Add to cart</div>
+<div class="ptr"><span>Clickable <b>card</b></span><img alt="pic" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" width=40 height=40></div>
+<ul><li>one <a href="/1">first</a></li><li>two<ul><li>nested</li></ul></li></ul>
+<ol><li>alpha</li><li>beta</li></ol>
+<form>
+<label for="em">Email *</label><input id="em" type="email" placeholder="you@x.com" required>
+<label>Remember <input type="checkbox" class="cb"> me</label>
+<select aria-label="Size"><option>S</option><option selected>M</option></select>
+<button type="submit">Send</button>
+</form>
+<table><tr><th>Name</th><th>Qty</th></tr><tr><td>Apple</td><td>3</td></tr><tr><td><a href="/p/2">Pear</a></td><td>9</td></tr></table>
+<ul id=todos><li>Task A <button class="del">Delete</button></li></ul>
+<my-card></my-card>
+<iframe srcdoc="<h2>In frame</h2><button>Frame button</button><a href='/z'>zlink</a>" width=300 height=120></iframe>
+<button>Star <span>98.2k</span><span class="sr">(98.2k)</span></button>
+</main>
+<footer><a href="/a">A</a><br><a href="/b">B</a><br><a href="/c">C</a><br><a href="/d">D</a><br><a href="/e">E</a><br><a href="/f">F</a><br><a href="/g">G</a><br><a href="/h">H</a></footer>
+<script>
+const c=document.querySelector('my-card');const r=c.attachShadow({mode:'open'});r.innerHTML='<h3>Shadow title</h3><button>Shadow btn</button><slot></slot>';
+</script>
+</body></html>

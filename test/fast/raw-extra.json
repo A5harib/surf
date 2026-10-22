@@ -1,0 +1,206 @@
+{
+ "verge": {
+  "text-route": [
+   {
+    "v": "text-route",
+    "dcl": 2226,
+    "load": 9282,
+    "wall": 9289,
+    "reqs": 320,
+    "blocked": 62,
+    "kb": 5105,
+    "textLen": 18169,
+    "refs": 69,
+    "snapLen": 15115,
+    "title": "The Verge",
+    "err": null
+   }
+  ],
+  "text-nocss": [
+   {
+    "v": "text-nocss",
+    "dcl": 1297,
+    "load": 11122,
+    "wall": 11128,
+    "reqs": 411,
+    "blocked": 238,
+    "kb": 4275,
+    "textLen": 22094,
+    "refs": 75,
+    "snapLen": 15157,
+    "title": "The Verge",
+    "err": null
+   }
+  ]
+ },
+ "wikipedia": {
+  "text-route": [
+   {
+    "v": "text-route",
+    "dcl": 920,
+    "load": 1092,
+    "wall": 1098,
+    "reqs": 50,
+    "blocked": 27,
+    "kb": 395,
+    "textLen": 20359,
+    "refs": 153,
+    "snapLen": 15164,
+    "title": "Web browser - Wikipedia",
+    "err": null
+   }
+  ],
+  "text-nocss": [
+   {
+    "v": "text-nocss",
+    "dcl": 879,
+    "load": 1170,
+    "wall": 1175,
+    "reqs": 35,
+    "blocked": 17,
+    "kb": 366,
+    "textLen": 23196,
+    "refs": 183,
+    "snapLen": 15140,
+    "title": "Web browser - Wikipedia",
+    "err": null
+   }
+  ]
+ },
+ "amazon": {
+  "text-route": [
+   {
+    "v": "text-route",
+    "dcl": 1424,
+    "load": 1480,
+    "wall": 1489,
+    "reqs": 5,
+    "blocked": 3,
+    "kb": 3,
+    "textLen": 0,
+    "refs": 4,
+    "snapLen": 355,
+    "title": "Sorry! Something went wrong!",
+    "err": null
+   }
+  ],
+  "text-nocss": [
+   {
+    "v": "text-nocss",
+    "dcl": 1054,
+    "load": 1070,
+    "wall": 1075,
+    "reqs": 5,
+    "blocked": 3,
+    "kb": 19,
+    "textLen": 0,
+    "refs": 4,
+    "snapLen": 355,
+    "title": "Sorry! Something went wrong!",
+    "err": null
+   }
+  ]
+ },
+ "recipe": {
+  "text-route": [
+   {
+    "v": "text-route",
+    "dcl": 821,
+    "load": 940,
+    "wall": 962,
+    "reqs": 59,
+    "blocked": 26,
+    "kb": 889,
+    "textLen": 17810,
+    "refs": 81,
+    "snapLen": 14960,
+    "title": "Best Chocolate Chip Cookies Recipe (with Video)",
+    "err": null
+   }
+  ],
+  "text-nocss": [
+   {
+    "v": "text-nocss",
+    "dcl": 825,
+    "load": 931,
+    "wall": 942,
+    "reqs": 43,
+    "blocked": 20,
+    "kb": 698,
+    "textLen": 15188,
+    "refs": 178,
+    "snapLen": 15211,
+    "title": "Best Chocolate Chip Cookies Recipe (with Video)",
+    "err": null
+   }
+  ]
+ },
+ "github": {
+  "text-route": [
+   {
+    "v": "text-route",
+    "dcl": 2834,
+    "load": 2938,
+    "wall": 2985,
+    "reqs": 204,
+    "blocked": 23,
+    "kb": 2088,
+    "textLen": 10879,
+    "refs": 142,
+    "snapLen": 15294,
+    "title": "GitHub - microsoft/playwright: Playwright is a fra",
+    "err": null
+   }
+  ],
+  "text-nocss": [
+   {
+    "v": "text-nocss",
+    "dcl": 1897,
+    "load": 1911,
+    "wall": 1931,
+    "reqs": 232,
+    "blocked": 80,
+    "kb": 1777,
+    "textLen": 13381,
+    "refs": 181,
+    "snapLen": 15273,
+    "title": "GitHub - microsoft/playwright: Playwright is a fra",
+    "err": null
+   }
+  ]
+ },
+ "reddit": {
+  "text-route": [
+   {
+    "v": "text-route",
+    "dcl": 508,
+    "load": 1996,
+    "wall": 2377,
+    "reqs": 9,
+    "blocked": 0,
+    "kb": 526,
+    "textLen": 240,
+    "refs": 6,
+    "snapLen": 893,
+    "title": "Reddit - Prove your humanity",
+    "err": null
+   }
+  ],
+  "text-nocss": [
+   {
+    "v": "text-nocss",
+    "dcl": 740,
+    "load": 4098,
+    "wall": 4104,
+    "reqs": 8,
+    "blocked": 0,
+    "kb": 517,
+    "textLen": 240,
+    "refs": 6,
+    "snapLen": 749,
+    "title": "Reddit - Prove your humanity",
+    "err": null
+   }
+  ]
+ }
+}

@@ -22,7 +22,12 @@ const PAGES = [
   ['recipe', 'https://www.allrecipes.com/recipe/10813/best-chocolate-chip-cookies/'],
   ['github', 'https://github.com/microsoft/playwright'],
   ['reddit', 'https://www.reddit.com/r/programming/'],
-].filter(([n]) => !FILTER || FILTER.split(',').includes(n));
+  // Replacements for pages that serve a bot wall to headless Chrome (see results.md).
+  ['ebay', 'https://www.ebay.com/sch/i.html?_nkw=usb+c+cable'],
+  ['oldreddit', 'https://old.reddit.com/r/programming/'],
+  ['cnn', 'https://edition.cnn.com/'],
+].filter(([n]) => (FILTER ? FILTER.split(',').includes(n) : !['ebay', 'oldreddit', 'cnn'].includes(n)));
+const TAG = process.env.TAG || 'main';
 const VARIANTS = (process.env.VARIANTS || 'off,lite,text,lite-route,text-route,text-nocss').split(',');
 
 async function apply(ctx, page, v) {
@@ -49,7 +54,7 @@ async function measure(browser, url, v) {
   await apply(ctx, page, v);
   const t0 = Date.now();
   let err = null;
-  try { await page.goto(url, { waitUntil: 'load', timeout: 45000 }); } catch (e) { err = String(e.message).split('\n')[0]; }
+  try { await page.goto(url, { waitUntil: 'load', timeout: 30000 }); } catch (e) { err = String(e.message).split('\n')[0]; }
   const wall = Date.now() - t0;
   await page.waitForTimeout(1500);
   let nav = {}, textLen = 0, refs = 0, snapLen = 0, title = '';
@@ -61,7 +66,7 @@ async function measure(browser, url, v) {
     snapLen = snap.length; refs = (snap.match(/@e\d+/g) || []).length;
   } catch (e) { err = err || String(e.message).split('\n')[0]; }
   await ctx.close();
-  return { v, dcl: nav.dcl, load: nav.load, wall, reqs, blocked, kb: Math.round(bytes / 1024), textLen, refs, snapLen, title, err };
+  return { v, dcl: nav.dcl, load: nav.load || (err && /Timeout/.test(err) ? 30000 : undefined), wall, reqs, blocked, kb: Math.round(bytes / 1024), textLen, refs, snapLen, title, err };
 }
 
 const med = (a) => { const s = a.filter((x) => x != null).sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
@@ -82,7 +87,7 @@ try {
 } finally {
   await browser.close();
 }
-fs.writeFileSync(path.join(here, 'raw.json'), JSON.stringify(all, null, 1));
+fs.writeFileSync(path.join(here, `raw-${TAG}.json`), JSON.stringify(all, null, 1));
 const summary = {};
 for (const [name, vs] of Object.entries(all)) {
   summary[name] = {};
@@ -91,5 +96,5 @@ for (const [name, vs] of Object.entries(all)) {
     summary[name][v].fails = rs.filter((r) => r.err).length;
   }
 }
-fs.writeFileSync(path.join(here, 'summary.json'), JSON.stringify(summary, null, 1));
+fs.writeFileSync(path.join(here, `summary-${TAG}.json`), JSON.stringify(summary, null, 1));
 console.log('done');
