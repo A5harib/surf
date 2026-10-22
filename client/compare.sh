@@ -3,7 +3,6 @@
 # Usage: client/compare.sh   (builds nothing; run scripts/build-client.sh first)
 cd "$(dirname "$0")/.."
 export SURF_HOME="${SURF_HOME:-$TEMP/surf-rust}"
-export SURF_OFFSCREEN=1  # test windows open off-screen, never over the person's desktop
 export SURF_OFFSCREEN=1 # headed Chrome opens off-screen so tests never flash a window
 NODE_CLI="node bin/surf.js"
 RUST_CLI="bin/surf.exe"
