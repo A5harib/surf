@@ -141,6 +141,8 @@ const listening = (port) => new Promise((resolve) => {
   s.once('close', () => resolve(false));
 });
 
+export const PERSON_MSG = 'the browser is open for you to use (surf show). Close the window or run "surf hide" when done.';
+
 const restorable = (u) => /^(https?|file|ftp):/i.test(u);
 
 export class Session {
@@ -159,6 +161,9 @@ export class Session {
     this.hist = [];       // tab lists over time, so a window close can be rewound to before the tabs started closing
     this.closeAt = 0;     // start of the latest burst of page-close events
     this.lastClose = 0;
+    this.person = null;   // {pid, started}: plain Chrome with no debug port, for a human to sign in with
+    this.personExit = null; // resolves when the profile lock is free after person Chrome ended
+    this.personTimer = null;
     this.lost = false;    // Chrome vanished without us asking
     this.closing = false;
     this.notice = null;   // one-line "what just happened" for the next command's result
@@ -172,15 +177,112 @@ export class Session {
 
   // Simple facts for `status`.
   info() {
-    const up = !!this.browser?.isConnected();
+    const mode = this.mode;
+    const up = mode === 'headless' || mode === 'visible';
     return {
-      mode: up ? (this.headed ? 'visible' : 'headless') : 'stopped',
-      pid: up ? this.pid : null,
+      mode,
+      label: { person: 'open for the person (no automation)', visible: 'visible', headless: 'headless', stopped: 'not started' }[mode],
+      pid: mode === 'person' ? this.person.pid : up ? this.pid : null,
       profile: PROFILE,
       tabs: up ? this.pages().length : 0,
-      uptimeSec: up ? Math.round((Date.now() - this.startedAt) / 1000) : 0,
+      uptimeSec: mode === 'person' ? Math.round((Date.now() - this.person.started) / 1000) : up ? Math.round((Date.now() - this.startedAt) / 1000) : 0,
       reattached: this.reattached,
     };
+  }
+
+  // 'headless' | 'visible' (CDP-attached window) | 'person' (plain Chrome, nobody attached) | 'stopped'
+  get mode() {
+    if (this.personActive()) return 'person';
+    return this.browser?.isConnected() ? (this.headed ? 'visible' : 'headless') : 'stopped';
+  }
+
+  // ---- person mode ---------------------------------------------------------
+  // Google refuses sign-in while anything is attached over CDP, so for a human we run Chrome the way
+  // a human would: no --remote-debugging-port, no init scripts, nothing for the daemon to hold.
+
+  personActive() {
+    if (!this.person) return false;
+    if (alive(this.person.pid)) return true;
+    this.#personGone();
+    return false;
+  }
+
+  #personWatch() {
+    clearInterval(this.personTimer);
+    this.personTimer = setInterval(() => this.personActive(), 500);
+    this.personTimer.unref();
+  }
+
+  // The window was closed (or Chrome died). Next command relaunches headless with the tabs from before.
+  #personGone() {
+    clearInterval(this.personTimer);
+    this.person = null;
+    this.personExit = waitUnlocked(8000);
+    this.notice = 'The visible window was closed. Relaunched headless.';
+    console.log(`[${new Date().toISOString()}] person Chrome exited`);
+    this.#writePersistState(false);
+  }
+
+  #writePersistState(person) {
+    try {
+      fs.writeFileSync(CHROME_STATE, JSON.stringify({ pid: this.person?.pid ?? 0, person, headed: true, started: this.person?.started, tabs: this.tabs, cur: this.cur }));
+    } catch {}
+  }
+
+  // Close person Chrome the way a person would, so cookies and session state flush to disk.
+  // Windows: taskkill without /F posts WM_CLOSE to its windows. POSIX: SIGTERM. Force only after 10s.
+  async #endPerson() {
+    const p = this.person;
+    if (!p) return;
+    clearInterval(this.personTimer);
+    if (alive(p.pid)) {
+      try { if (WIN) execFileSync('taskkill', ['/PID', String(p.pid)], { stdio: 'ignore', windowsHide: true }); else process.kill(p.pid, 'SIGTERM'); } catch {}
+      if (!await waitExit(p.pid, 10000)) { killTree(p.pid); await waitExit(p.pid, 3000); }
+    }
+    this.person = null;
+    this.personExit = waitUnlocked(8000);
+    this.#writePersistState(false);
+  }
+
+  // surf show (for a human): leave CDP, open plain headed Chrome on the same profile with the same tabs.
+  async openForPerson(extraUrls = []) {
+    if (this.launching) await this.launching.catch(() => {});
+    if (this.personActive()) return;
+    this.launching = this.#toPerson(extraUrls).finally(() => { this.launching = null; });
+    await this.launching;
+  }
+
+  async #toPerson(extra) {
+    const ps = this.pages();
+    if (ps.length) { this.tabs = ps.map((p) => p.url()); this.cur = Math.max(0, ps.indexOf(this._cur)); }
+    else if (!this.tabs.length) { const st = readChromeState(); if (st?.tabs?.length && !alive(st.pid)) { this.tabs = st.tabs; this.cur = st.cur || 0; } }
+    await this.close(); // keeps this.tabs for the way back
+    await this.personExit;
+    this.personExit = null;
+    const exe = findChrome();
+    fs.mkdirSync(PROFILE, { recursive: true });
+    try { fs.unlinkSync(PORT_FILE); } catch {} // no stale debug port for a future daemon to chase
+    await this.#freeProfile();
+    markClean();
+    const urls = [...this.tabs.filter(restorable), ...extra];
+    const args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', '--disable-background-mode', ...urls];
+    const proc = spawn(exe, args, { detached: true, stdio: 'ignore' });
+    let err; proc.on('error', (e) => { err = e; });
+    proc.unref();
+    await sleep(50);
+    if (err) throw err;
+    this.person = { pid: proc.pid, started: Date.now() };
+    this.#writePersistState(true);
+    this.#personWatch();
+    console.log(`[${new Date().toISOString()}] person mode: plain Chrome pid ${proc.pid}, ${urls.length} tab(s)`);
+  }
+
+  // surf hide after surf show: close the plain Chrome gracefully, then bring headless back.
+  async closePerson() {
+    if (this.launching) await this.launching.catch(() => {});
+    if (!this.personActive()) return;
+    this.launching = (async () => { await this.#endPerson(); await this.#start(); })().finally(() => { this.launching = null; });
+    await this.launching;
   }
 
   // Connected and the process (if we know it) still exists.
@@ -384,6 +486,14 @@ export class Session {
   async #start() {
     const lost = this.lost;
     this.lost = false;
+    if (this.personExit) { await this.personExit; this.personExit = null; }
+    const pst = readChromeState();
+    if (pst?.person && alive(pst.pid)) { // a previous daemon left a person window open: keep hands off
+      this.person = { pid: pst.pid, started: pst.started || Date.now() };
+      if (!this.tabs.length) { this.tabs = pst.tabs || []; this.cur = pst.cur || 0; }
+      this.#personWatch();
+      throw new Error(PERSON_MSG);
+    }
     if (await this.#attach()) { if (lost) this.notice = 'Chrome connection was lost and re-established.'; return; }
     await this.#freeProfile();
     // Restore point: in-memory tabs if this daemon saw Chrome die, else the file left by a daemon+Chrome that died together.
@@ -404,6 +514,7 @@ export class Session {
   }
 
   async ensure() {
+    if (this.personActive()) throw new Error(PERSON_MSG);
     // The socket can lag a few ms behind a dead process; the pid check is free and catches it.
     if (this.browser && this.pid && !alive(this.pid)) this.#gone(this.browser);
     if (this.browser?.isConnected()) {
@@ -428,6 +539,7 @@ export class Session {
 
   // Ask Chrome to quit, then wait for the process (not a fixed sleep), then for the profile lock to drop.
   async close() {
+    await this.#endPerson();
     const b = this.browser;
     const pid = this.pid;
     this.closing = true;

@@ -5,7 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { HOME, STATE, LOCK } from './paths.js';
-import { Session } from './browser.js';
+import { Session, PERSON_MSG } from './browser.js';
 import { run } from './commands.js';
 
 const stamp = () => `[${new Date().toISOString()}]`;
@@ -79,14 +79,27 @@ process.on('unhandledRejection', (e) => console.log(stamp(), 'unhandled', e?.sta
 
 // ---- running commands -------------------------------------------------------
 
+// While a person has plain Chrome open nothing can drive it, so agent commands fail fast instead of fighting for the profile.
+const PERSON_OK = new Set(['status', 'show', 'headed', 'hide', 'headless', 'stop']);
+// Test seam (SURF_TEST_HOOKS=1): lets test/lifecycle reach session methods that no command exposes directly.
+const hooks = process.env.SURF_TEST_HOOKS ? {
+  _person: (a) => session.openForPerson(a).then(() => 'person'),
+  _unperson: () => session.closePerson().then(() => 'headless'),
+  _headed: () => session.relaunch(true).then(() => 'visible'), // CDP-attached visible window, what `handoff` uses
+  _headless: () => session.relaunch(false).then(() => 'headless'),
+} : {};
+
 async function execAll(cmds) {
   const results = [];
   let stopping = false;
   for (const c of cmds) {
     const t0 = Date.now();
     try {
+      if (c.cmd === 'status' && session.launching) await session.launching.catch(() => {}); // let a startup adoption finish so status tells the truth
+      if (!PERSON_OK.has(c.cmd) && !hooks[c.cmd] && session.personActive()) throw new Error(PERSON_MSG);
       let out;
-      try { out = await run(session, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} }); } catch (e) {
+      if (hooks[c.cmd]) out = await hooks[c.cmd](c.args || []);
+      else try { out = await run(session, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} }); } catch (e) {
         // Chrome died under the command. If it really is gone, ensure() relaunches it, so try once more.
         if (!/closed|disconnected|Connection terminated/i.test(e?.message || '')) throw e;
         await new Promise((r) => setTimeout(r, 150));
@@ -162,8 +175,9 @@ server.listen(0, '127.0.0.1', () => {
 // Idle never fires while a visible window is open: that is a person using it.
 setInterval(() => {
   const st = readJSON(STATE);
+  if (down) return; // tearing down: do not resurrect daemon.json
   if (port && (!st || st.pid !== process.pid)) { try { writeState(); } catch {} }
-  if (idleMs && !inflight && !session.headed && Date.now() - lastActive >= idleMs) {
+  if (idleMs && !inflight && !session.headed && !session.person && Date.now() - lastActive >= idleMs) {
     console.log(stamp(), `idle for ${Math.round(idleMs / 60000)} min, shutting down`);
     shutdown();
   }

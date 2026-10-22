@@ -41,7 +41,7 @@ function mkHome(name) {
 function surf(home, args, env = {}) {
   return new Promise((resolve) => {
     const t0 = performance.now();
-    const p = spawn(process.execPath, [SURF, ...args], { env: { ...process.env, SURF_HOME: home, SURF_SESSION: '', ...env }, windowsHide: true });
+    const p = spawn(process.execPath, [SURF, ...args], { env: { ...process.env, SURF_HOME: home, SURF_SESSION: '', SURF_TEST_HOOKS: '1', ...env }, windowsHide: true });
     let out = '', err = '';
     p.stdout.on('data', (d) => (out += d));
     p.stderr.on('data', (d) => (err += d));
@@ -206,10 +206,10 @@ async function main() {
   r = await surf(H, ['tabs']);
   ok(r.code === 0 && /example\.com/.test(r.out) && /example\.org/.test(r.out), 'daemon and Chrome both killed: tabs restored from disk', `${r.ms}ms`);
 
-  // 10. show -> visible window, hide -> headless, tabs kept -------------------
-  r = await surf(H, ['show']);
+  // 10. CDP-attached visible window (what handoff uses) and back, tabs kept ----
+  r = await surf(H, ['_headed']);
   times.show = r.ms;
-  ok(r.code === 0, 'show', `${r.ms}ms`);
+  ok(r.code === 0, 'headed (CDP) window opens', `${r.ms}ms`);
   r = await surf(H, ['status']);
   ok(/browser: visible/.test(r.out), 'status says visible');
   r = await surf(H, ['tabs']);
@@ -221,9 +221,9 @@ async function main() {
   const prefs = (() => { try { return fs.readFileSync(path.join(H, 'profile', 'Default', 'Preferences'), 'utf8'); } catch { return ''; } })();
   ok(!/"credentials_enable_service":false/.test(prefs) && !/"password_manager_enabled":false/.test(prefs), 'password manager not disabled in profile');
 
-  r = await surf(H, ['hide']);
+  r = await surf(H, ['_headless']);
   times.hide = r.ms;
-  ok(r.code === 0, 'hide', `${r.ms}ms`);
+  ok(r.code === 0, 'back to headless', `${r.ms}ms`);
   r = await surf(H, ['status']);
   ok(/browser: headless/.test(r.out), 'status says headless');
   r = await surf(H, ['tabs']);
@@ -232,7 +232,7 @@ async function main() {
   ok(r.out === '[1280,800]', 'viewport still 1280x800 after hide', r.out);
 
   // 11. person closes the visible window -> next command is headless again ----
-  await surf(H, ['show']);
+  await surf(H, ['_headed']);
   const { chromium } = await import('playwright-core');
   const port2 = Number(fs.readFileSync(path.join(H, 'profile', 'DevToolsActivePort'), 'utf8').split('\n')[0]);
   const b = await chromium.connectOverCDP(`http://127.0.0.1:${port2}`);
@@ -245,6 +245,67 @@ async function main() {
   ok(r.code === 0 && /example\.com/.test(r.out) && /example\.org/.test(r.out), 'closed window: next command relaunches headless with the same tabs', r.out.replace(/\n/g, ' | '));
   r = await surf(H, ['status']);
   ok(/browser: headless/.test(r.out), 'back to headless');
+
+  // 11b. person mode: plain Chrome, no debug port, nothing attached ------------
+  const PM = 'the browser is open for you to use (surf show). Close the window or run "surf hide" when done.';
+  const H5 = mkHome('person');
+  const PE = { SURF_TEST_HOOKS: '1' };
+  await surf(H5, ['open', 'https://example.com'], PE);
+  await surf(H5, ['tab', 'new', 'https://example.org'], PE);
+  await sleep(700);
+  const headlessPid = cs(H5).pid;
+  await surf(H5, ['_headed'], PE); // start from the CDP-attached window: person mode must replace it too
+  r = await surf(H5, ['_person', 'https://accounts.google.com'], PE);
+  times.person = r.ms;
+  ok(r.code === 0 && r.out === 'person', 'open for person', `${r.ms}ms`);
+  const pp = cs(H5);
+  ok(pp.person === true && alive(pp.pid), 'chrome.json marks person mode, process alive');
+  ok(!alive(headlessPid), 'CDP-controlled Chrome closed before the plain one opened');
+  ok(!fs.existsSync(path.join(H5, 'profile', 'DevToolsActivePort')), 'no DevToolsActivePort in person mode');
+  const cmdline = (() => {
+    try { return execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pp.pid}').CommandLine`], { encoding: 'utf8', windowsHide: true }); } catch { return ''; }
+  })();
+  ok(cmdline.includes('--user-data-dir=') && !/remote-debugging|enable-automation|disable-blink-features|headless/.test(cmdline), 'person Chrome command line has no debug port or automation flags');
+  ok(/accounts\.google\.com/.test(cmdline) && /example\.com/.test(cmdline) && /example\.org/.test(cmdline), 'person Chrome opened the saved tabs plus the requested URL');
+  const title = (() => {
+    try { return execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pp.pid}).MainWindowTitle`], { encoding: 'utf8', windowsHide: true }).trim(); } catch { return ''; }
+  })();
+  ok(/Google Chrome$/.test(title), 'person Chrome has a real window', title);
+  for (const c of [['url'], ['open', 'https://example.com'], ['snap'], ['tabs']]) {
+    r = await surf(H5, c, PE);
+    ok(r.code === 1 && r.err.includes(PM), `person mode: "${c[0]}" fails fast with the explanation`, `${r.ms}ms`);
+  }
+  r = await surf(H5, ['status'], PE);
+  ok(r.code === 0 && /browser: open for the person \(no automation\)/.test(r.out), 'person mode: status says open for the person');
+  r = await surf(H5, ['show'], PE);
+  ok(r.code === 0 && /already visible/.test(r.out), 'show while in person mode is a no-op');
+
+  r = await surf(H5, ['hide'], PE);
+  times.personClose = r.ms;
+  ok(r.code === 0 && r.out === 'headless', 'hide in person mode closes the plain Chrome and returns to headless', `${r.ms}ms`);
+  ok(!alive(pp.pid), 'plain Chrome exited');
+  r = await surf(H5, ['tabs'], PE);
+  ok(r.code === 0 && /example\.com/.test(r.out) && /example\.org/.test(r.out), 'tabs restored after closePerson');
+  ok(cs(H5).person !== true && alive(cs(H5).pid), 'headless Chrome running again');
+
+  // person closes the window by hand
+  r = await surf(H5, ['show'], PE);
+  ok(r.code === 0 && /visible window/.test(r.out), 'show opens person mode', `${r.ms}ms`);
+  const pp2 = cs(H5);
+  kill(pp2.pid, false); // WM_CLOSE would also do; force is the cheap stand-in for "Chrome is gone"
+  await until(() => !alive(pp2.pid), 5000);
+  r = await surf(H5, ['tabs', '--json'], PE);
+  ok(r.code === 0 && /example\.com/.test(r.out) && /example\.org/.test(r.out), 'person closed the window: next command relaunches headless with the tabs', `${r.ms}ms`);
+  r = await surf(H5, ['status'], PE);
+  ok(/browser: headless/.test(r.out), 'back to headless after the window closed');
+
+  // stop while a person has the window open closes it gracefully
+  await surf(H5, ['show'], PE);
+  const pp3 = cs(H5).pid;
+  r = await surf(H5, ['stop'], PE);
+  ok(r.code === 0 && !alive(pp3) && !st(H5), 'stop ends person Chrome and the daemon', `code=${r.code} chromeAlive=${alive(pp3)} state=${!!st(H5)} ${r.ms}ms ${r.err}`);
+  await sleep(1000);
+  ok(!fs.existsSync(path.join(H5, 'profile', 'lockfile')), 'profile lock released after person mode');
 
   // 12. idle shutdown --------------------------------------------------------
   await surf(H, ['stop']);
