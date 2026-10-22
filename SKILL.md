@@ -28,6 +28,13 @@ calls and keeps the user's logins. The first command starts it; never start or s
 - Dialogs are accepted for you and reported. Downloads are saved and their path printed.
 - Heavy ad pages: `surf fast lite` blocks ads and trackers (never login or payment hosts).
 
+## When unsure, ask
+
+If you are not sure you should do something (submit a form, buy, send a message, delete,
+accept terms, pick between two similar options), stop and ask the user one question they can
+answer yes or no, as a full sentence. Example: "Should I place the order for $24.99 on Amazon?"
+Wait for the answer before acting.
+
 ## Logins, CAPTCHAs, 2FA
 
 Never ask for a password and never type one the user did not give you for this task.
