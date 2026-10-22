@@ -33,23 +33,37 @@ else if (run(cargo, ['build', '--release'], path.join(ROOT, 'client'))) {
   console.log(`built ${exe}`);
 } else console.log('cargo build failed, using the Node client');
 
-step(`put surf on PATH (${binDir})`);
-fs.mkdirSync(binDir, { recursive: true });
+step(WIN ? 'put surf on PATH' : `put surf on PATH (${binDir})`);
 const haveExe = fs.existsSync(exe);
-const target = path.join(binDir, WIN ? (haveExe ? 'surf.exe' : 'surf.cmd') : 'surf');
-for (const old of WIN ? ['surf.exe', 'surf.cmd'] : ['surf']) { try { fs.rmSync(path.join(binDir, old)); } catch {} }
-if (WIN && haveExe) fs.copyFileSync(exe, target); // the exe finds src/daemon.js through the repo path baked in at build time
-else if (WIN) fs.writeFileSync(target, `@node "${path.join(ROOT, 'bin', 'surf.js')}" %*\r\n`);
-else { fs.chmodSync(path.join(ROOT, 'bin', 'surf.js'), 0o755); fs.symlinkSync(haveExe ? exe : path.join(ROOT, 'bin', 'surf.js'), target); }
-console.log(`wrote ${target}`);
-const onPath = (process.env.PATH || '').split(path.delimiter).some((p) => p && path.resolve(p).toLowerCase() === binDir.toLowerCase());
-if (!onPath) console.log(WIN
+if (WIN) {
+  // Windows: put this repo's bin/ on the user PATH, so rebuilds take effect without copying.
+  // surf.cmd covers machines without the native client (cmd and PowerShell pick .exe first).
+  const repoBin = path.join(ROOT, 'bin');
+  fs.writeFileSync(path.join(repoBin, 'surf.cmd'), '@node "%~dp0surf.js" %*\r\n');
+  for (const old of ['surf.exe', 'surf.cmd']) { try { fs.rmSync(path.join(binDir, old)); } catch {} } // copies from older installs
+  const ps = (script) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
   // Not setx: it truncates at 1024 chars and folds the system PATH into the user one.
-  ? `${binDir} is not on PATH. Add it in PowerShell, then open a new terminal:\n  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';${binDir}', 'User')`
-  : `${binDir} is not on PATH. Add to your shell profile: export PATH="${binDir}:$PATH"`);
+  const userPath = ps("[Environment]::GetEnvironmentVariable('Path','User')").stdout.trim();
+  const has = userPath.split(';').some((p) => p && path.resolve(p).toLowerCase() === repoBin.toLowerCase());
+  if (has) console.log(`ok, ${repoBin} is already on your user PATH`);
+  else {
+    const next = (userPath ? userPath.replace(/;+$/, '') + ';' : '') + repoBin;
+    const r = ps(`[Environment]::SetEnvironmentVariable('Path', '${next.replace(/'/g, "''")}', 'User')`);
+    console.log(r.status === 0 ? `added ${repoBin} to your user PATH. Open a new terminal (restart VS Code) to use "surf".` : `could not update PATH: ${r.stderr}`);
+  }
+} else {
+  fs.mkdirSync(binDir, { recursive: true });
+  const target = path.join(binDir, 'surf');
+  try { fs.rmSync(target); } catch {}
+  fs.chmodSync(path.join(ROOT, 'bin', 'surf.js'), 0o755);
+  fs.symlinkSync(haveExe ? exe : path.join(ROOT, 'bin', 'surf.js'), target);
+  console.log(`linked ${target}`);
+  const onPath = (process.env.PATH || '').split(path.delimiter).some((p) => p && path.resolve(p) === binDir);
+  if (!onPath) console.log(`${binDir} is not on PATH. Add to your shell profile: export PATH="${binDir}:$PATH"`);
+}
 
 step('teach installed agents');
 if (flag('--no-setup')) console.log('skipped (--no-setup)');
 else run(process.execPath, [path.join(ROOT, 'src', 'agents.js'), 'setup']);
 
-console.log('\ndone. Try: surf open example.com && surf snap');
+console.log('\ndone. Try: surf (opens your browser), surf <profile>, surf open example.com, surf snap');

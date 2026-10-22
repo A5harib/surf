@@ -33,6 +33,24 @@ function names() {
 
 const exists = (n) => n === 'default' || fs.existsSync(profileHome(n));
 
+// `surf <name>` opens a profile, so a profile may not be named like a command.
+// Every command appears in help.txt as "surf <word>"; aliases are listed here.
+function reserved() {
+  let help = '';
+  try { help = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'help.txt'), 'utf8'); } catch {}
+  const words = new Set(['help', 'batch', 'goto', 'navigate', 'go', 'snapshot', 'shot', 'ss', 'js', 'key', 'dblclick', 'rightclick', 'headed', 'headless']);
+  for (const m of help.matchAll(/\bsurf ([a-z][a-z-]*)/g)) words.add(m[1]);
+  // Aliases written as "surf back | forward | reload" or "show / hide".
+  for (const m of help.matchAll(/[|/]\s*([a-z]{3,})\b/g)) words.add(m[1]);
+  return words;
+}
+
+function needNew(n) {
+  need(n);
+  if (reserved().has(n.toLowerCase())) throw new Error(`"${n}" is a surf command, so it can't be a profile name. Pick another, e.g. ${n}-profile`);
+  return n;
+}
+
 async function running(n) {
   const st = readState(resolve(n));
   return !!st && await healthy(st);
@@ -79,7 +97,7 @@ const commands = {
   },
 
   async new([n], f) {
-    need(n);
+    needNew(n);
     if (exists(n)) throw new Error(`profile "${n}" already exists`);
     const home = profileHome(n);
     if (f.from) {
@@ -97,7 +115,7 @@ const commands = {
   },
 
   async rename([a, b]) {
-    need(a, 'old name'); need(b, 'new name');
+    need(a, 'old name'); need(b, 'new name'); needNew(b);
     if (a === 'default' || b === 'default') throw new Error('the default profile cannot be renamed. Copy it instead: surf profile new <name> --from default');
     if (!exists(a)) throw new Error(`no profile "${a}"`);
     if (exists(b)) throw new Error(`profile "${b}" already exists`);

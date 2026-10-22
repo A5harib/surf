@@ -109,7 +109,8 @@ export function instructionBody(root = ROOT, env = process.env) {
   const { body } = loadInstructions(root);
   const cmd = surfCommand(root, env);
   if (cmd === 'surf') return body;
-  return `> \`surf\` is not on PATH here. Wherever this guide says \`surf <args>\`, run \`${cmd} <args>\`.\n\n${body}`;
+  // Shells started before install, or tools with their own PATH, may not find `surf` yet.
+  return `> If \`surf\` is not found in your shell, run \`${cmd} <args>\` wherever this guide says \`surf <args>\`.\n\n${body}`;
 }
 
 // ---- file editing -----------------------------------------------------------------------

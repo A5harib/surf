@@ -5,9 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DAEMON, parse, splitBatch, resolve, readState, healthy, call } from '../src/client.js';
+import { DAEMON, NAME_RE, parse, splitBatch, resolve, profileHome, readState, healthy, call } from '../src/client.js';
 
 export { parse };
+
+// Run as a sibling script with the raw argv, no daemon involved.
+const LOCAL = { mcp: 'mcp.js', setup: 'agents.js', do: 'agents.js', profile: 'profiles.js', profiles: 'profiles.js' };
 
 // In a batch each result is labelled with its command, so `ok` lines can be told apart.
 function label(c) {
@@ -31,18 +34,21 @@ function print(results, json, cmds) {
 
 async function main() {
   const { args, flags } = parse(process.argv.slice(2));
-  const cmd = args.shift();
-  if (!cmd || cmd === 'help' || flags.help) {
+  let cmd = args.shift();
+  if (cmd === 'help' || flags.help) {
     process.stdout.write(fs.readFileSync(path.join(path.dirname(DAEMON), 'help.txt'), 'utf8'));
     return;
   }
+  // Bare `surf` opens the browser for the person; `surf <profile>` opens that profile.
+  // profiles.js refuses names that are commands, so this never shadows one.
+  if (!cmd) cmd = 'show';
+  else if (!args.length && flags.profile === undefined && flags.session === undefined && !LOCAL[cmd]
+    && NAME_RE.test(cmd) && fs.existsSync(profileHome(cmd))) { flags.profile = cmd; cmd = 'show'; }
   const pick = flags.profile ?? flags.session;
   const paths = resolve(pick);
   delete flags.profile;
   delete flags.session;
 
-  // Local commands: run a sibling script with the raw argv, no daemon involved.
-  const LOCAL = { mcp: 'mcp.js', setup: 'agents.js', do: 'agents.js', profile: 'profiles.js', profiles: 'profiles.js' };
   if (LOCAL[cmd]) {
     const script = path.join(path.dirname(DAEMON), LOCAL[cmd]);
     if (!fs.existsSync(script)) throw new Error(`${script} not found`);

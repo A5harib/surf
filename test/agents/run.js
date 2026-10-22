@@ -105,7 +105,7 @@ ok('insert/remove round trip is exact', () => {
 });
 
 ok('instruction body names an absolute surf command when not on PATH', () => {
-  assert.match(instructionBody(undefined, env), /not on PATH/);
+  assert.match(instructionBody(undefined, env), /is not found in your shell/);
 });
 
 ok('do: --agent picks the cli, prompt carries the task, no shell needed', () => {

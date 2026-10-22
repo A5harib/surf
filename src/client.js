@@ -100,13 +100,13 @@ export async function healthy(st) {
 }
 
 // Returns {port, token, pid} for a running daemon, spawning one if needed.
-export async function ensureDaemon(paths) {
+export async function ensureDaemon(paths, opts = {}) {
   let st = readState(paths);
   if (st && await healthy(st)) return st;
   fs.mkdirSync(paths.home, { recursive: true });
   const log = fs.openSync(paths.log, 'a');
   const child = spawn(process.execPath, [DAEMON], {
-    detached: true, stdio: ['ignore', log, log], windowsHide: true, env: daemonEnv(paths),
+    detached: true, stdio: ['ignore', log, log], windowsHide: true, env: { ...daemonEnv(paths), ...(opts.lazy ? { SURF_LAZY: '1' } : {}) },
   });
   child.unref();
   fs.closeSync(log);
@@ -135,5 +135,6 @@ export async function call(paths, cmds) {
       if (e.code !== 'ECONNREFUSED' && e.status !== 403) throw e;
     }
   }
-  return send(await ensureDaemon(paths), cmds);
+  // `show` replaces the browser with a plain one, so a fresh daemon should not boot headless Chrome first.
+  return send(await ensureDaemon(paths, { lazy: cmds[0]?.cmd === 'show' }), cmds);
 }
