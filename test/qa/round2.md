@@ -26,3 +26,17 @@
 8. Claude.ai Google sign-in: handle FedCM dialogs over CDP (`FedCm.enable`, `dialogShown`, `selectAccount`).
 9. Gmail compose: investigate why the full-screen compose had no Send/body refs.
 10. Snapshot: file inputs should read as file inputs; parabank fields show `customer.firstName` instead of the "First Name:" label; saucedemo image and title links both get refs with the same name.
+
+## Google apps run (a5-google profile, subagent)
+
+All six passed: Gmail read, Gmail draft (saved then deleted), Calendar event (created then
+deleted), Google Doc (created then trashed), YouTube video and pinned comment, Drive recent files.
+
+More surf bugs:
+
+11. `eval` and `snap` on Gmail see hidden cached views of the single-page app (stale "1-20 of 593", repeated refs). Skip elements without layout.
+12. `open` returns before the page is usable; `text` right after it printed "trouble loading".
+13. `click --snap` misses a dialog that opens a moment after the click.
+14. `find` fails on labels with unicode shortcut text ("Discard draft") and can't match plain text.
+15. `snap` doesn't show a contenteditable's text; an `eval` returning "" prints nothing.
+16. Google Docs canvas text is invisible to `text`; `/export?format=txt` through eval works.
