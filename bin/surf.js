@@ -9,13 +9,24 @@ import { DAEMON, parse, splitBatch, resolve, readState, healthy, call } from '..
 
 export { parse };
 
-function print(results, json) {
+// In a batch each result is labelled with its command, so `ok` lines can be told apart.
+function label(c) {
+  const a = c.args[0] === undefined ? '' : ' ' + (c.args[0].length > 40 ? c.args[0].slice(0, 39) + '…' : c.args[0]);
+  return `[${c.cmd}${a}]`;
+}
+
+function print(results, json, cmds) {
   if (json) { process.stdout.write(JSON.stringify(results.length === 1 ? results[0] : results) + '\n'); return; }
-  for (const r of results) {
+  const many = cmds.length > 1;
+  results.forEach((r, i) => {
+    const tag = many ? label(cmds[i]) : '';
     if (r.notice) process.stderr.write(`note: ${r.notice}\n`);
-    if (r.ok) { if (r.out !== undefined && r.out !== '') process.stdout.write((typeof r.out === 'string' ? r.out : JSON.stringify(r.out, null, 2)) + '\n'); }
-    else process.stderr.write(`error: ${r.error}\n`);
-  }
+    if (r.ok) {
+      const out = r.out === undefined || r.out === '' ? '' : typeof r.out === 'string' ? r.out : JSON.stringify(r.out, null, 2);
+      if (many) process.stdout.write(out ? `${tag}${out.includes('\n') ? '\n' : ' '}${out}\n` : `${tag}\n`);
+      else if (out) process.stdout.write(out + '\n');
+    } else process.stderr.write(`error: ${many ? tag + ' ' : ''}${r.error}\n`);
+  });
 }
 
 async function main() {
@@ -56,7 +67,7 @@ async function main() {
   } else cmds = [{ cmd, args, flags }];
 
   const results = await call(paths, cmds);
-  print(results, flags.json);
+  print(results, flags.json, cmds);
   if (results.some((r) => !r.ok)) process.exitCode = 1;
 }
 

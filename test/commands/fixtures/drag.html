@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>Drag</title>
+<style>
+  #src{width:80px;height:40px;background:#cde;margin:10px} #dst{width:200px;height:80px;border:2px dashed #888;margin:10px}
+  #track{position:relative;width:300px;height:20px;background:#ddd;margin:20px} #handle{position:absolute;left:0;top:0;width:20px;height:20px;background:#a33;cursor:grab}
+</style>
+<div id="src" draggable="true">drag me</div>
+<div id="dst">drop here</div>
+<div id="track"><div id="handle"></div></div><div id="val">0</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  $('src').addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'x'));
+  $('dst').addEventListener('dragover', e => e.preventDefault());
+  $('dst').addEventListener('drop', e => { e.preventDefault(); $('dst').textContent = 'dropped'; });
+  let down = false;
+  $('handle').addEventListener('mousedown', () => down = true);
+  addEventListener('mouseup', () => down = false);
+  addEventListener('mousemove', e => {
+    if (!down) return;
+    const r = $('track').getBoundingClientRect();
+    const x = Math.max(0, Math.min(280, e.clientX - r.left - 10));
+    $('handle').style.left = x + 'px'; $('val').textContent = Math.round(x);
+  });
+</script>

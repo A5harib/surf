@@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { resolveHome } from './paths.js';
 
 export const DAEMON = path.join(path.dirname(fileURLToPath(import.meta.url)), 'daemon.js');
-const VALUE_FLAGS = new Set(['session', 'out', 'timeout', 'wait', 'frame', 'button', 'max', 'delay', 'type', 'quality', 'url', 'text', 'el']);
+// Flags that take a value. Must stay in sync with VALUE_FLAGS in client/src/main.rs.
+// A value flag only consumes the next word if that word is not itself a --flag,
+// so `wait --load --timeout 5` reads as load=true, timeout=5.
+const VALUE_FLAGS = new Set(['session', 'out', 'timeout', 'wait', 'frame', 'button', 'max', 'delay', 'type', 'quality', 'url', 'text', 'el', 'gone', 'load', 'filter', 'scale', 'max-height'])
 
 export function parse(argv) {
   const args = [];
@@ -20,7 +23,7 @@ export function parse(argv) {
     if (a.startsWith('--') && a.length > 2) {
       const eq = a.indexOf('=');
       if (eq > 0) flags[a.slice(2, eq)] = a.slice(eq + 1);
-      else if (VALUE_FLAGS.has(a.slice(2)) && i + 1 < argv.length) flags[a.slice(2)] = argv[++i];
+      else if (VALUE_FLAGS.has(a.slice(2)) && i + 1 < argv.length && !argv[i + 1].startsWith('--')) flags[a.slice(2)] = argv[++i];
       else flags[a.slice(2)] = true;
     } else args.push(a);
   }

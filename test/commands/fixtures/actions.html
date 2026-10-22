@@ -1,0 +1,68 @@
+<!doctype html><meta charset="utf-8"><title>Actions</title>
+<style>
+  body{font-family:sans-serif} section{margin:6px 0} .wrap{position:relative;display:inline-block} #overlay{position:absolute;inset:0;background:rgba(0,0,0,.01)}
+  #editor{border:1px solid #999;min-height:40px;width:300px} #dd-list{display:none;border:1px solid #999;width:120px} #dd-list.open{display:block}
+</style>
+<h1>Actions</h1>
+<section>
+  <button id="count-btn">Count</button> <span id="count">0</span>
+  <button id="alert-btn">Alert</button> <button id="confirm-btn">Confirm</button> <button id="prompt-btn">Prompt</button>
+  <span id="result"></span>
+</section>
+<section>
+  <a id="blank-link" href="/popup.html" target="_blank">Open popup link</a>
+  <button id="open-btn">window.open</button>
+  <a id="dl-link" href="/file.txt" download>Download text</a>
+  <a id="dl-attach" href="/dl">Download report</a>
+  <a id="nav-link" href="/welcome.html?email=nav@x.co">Go to welcome</a>
+  <button id="push-btn">Push state</button>
+</section>
+<section>
+  <div class="wrap"><button id="covered">Covered button</button><div id="overlay"></div></div>
+  <button id="disabled-btn" disabled>Disabled</button>
+  <button id="hidden-btn" style="display:none">Hidden</button>
+  <button id="dbl">Double</button> <button id="ctx">Context</button> <button id="hov">Hover me</button>
+  <button id="fetch-btn">Load data</button> <span id="fetched"></span>
+  <button id="log-btn">Log</button> <button id="remove-btn">Remove soon</button> <span id="gone-target">I will vanish</span>
+</section>
+<section>
+  <label for="email">Email</label><input id="email" placeholder="you@example.com">
+  <label for="txt">Notes</label><textarea id="txt"></textarea>
+  <select id="sel"><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option></select>
+  <label><input type="checkbox" id="chk"> Subscribe</label>
+  <input id="combo" role="combobox" list="fruits" placeholder="fruit"><datalist id="fruits"><option value="apple"><option value="banana"></datalist>
+  <div id="dd" tabindex="0" role="combobox">Pick fruit</div><div id="dd-list"><div role="option">Apple</div><div role="option">Banana</div></div>
+  <div id="editor" contenteditable="true" role="textbox" aria-label="Message"></div><div id="editor-out"></div>
+  <input id="key" placeholder="press keys"><span id="keyout"></span>
+  <input id="file" type="file"><span id="fileout"></span>
+</section>
+<div style="height:2500px"></div>
+<button id="offscreen">Far away</button>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const out = (t) => { $('result').textContent = t; };
+  localStorage.setItem('k1', 'v1'); localStorage.setItem('theme', 'dark');
+  let n = 0;
+  $('count-btn').onclick = () => { n++; $('count').textContent = n; };
+  $('alert-btn').onclick = () => { alert('Hello alert'); out('alert closed'); };
+  $('confirm-btn').onclick = () => out('confirm: ' + confirm('Delete everything?'));
+  $('prompt-btn').onclick = () => out('prompt: ' + prompt('Your name?', 'anon'));
+  $('open-btn').onclick = () => window.open('/popup.html');
+  $('covered').onclick = () => out('covered clicked');
+  $('dbl').ondblclick = () => out('double clicked');
+  $('ctx').oncontextmenu = (e) => { e.preventDefault(); out('right clicked'); };
+  $('hov').onmouseenter = () => out('hovered');
+  $('offscreen').onclick = () => out('far clicked');
+  $('push-btn').onclick = () => { history.pushState({}, '', '/actions.html?spa=1'); out('pushed'); };
+  $('fetch-btn').onclick = async () => { const r = await (await fetch('/api/slow')).json(); $('fetched').textContent = r.text; };
+  $('log-btn').onclick = () => { console.log('hello log'); console.warn('careful'); console.error('bad thing'); console.log({ a: 1 }); setTimeout(() => { throw new Error('boom async'); }, 0); };
+  $('remove-btn').onclick = () => setTimeout(() => { $('gone-target').remove(); $('remove-btn').remove(); }, 300);
+  $('sel').onchange = () => out('selected ' + $('sel').value);
+  $('chk').onchange = () => out('checked ' + $('chk').checked);
+  $('dd').onclick = () => $('dd-list').classList.toggle('open');
+  for (const o of document.querySelectorAll('#dd-list [role=option]')) o.onclick = () => { $('dd').textContent = o.textContent; $('dd-list').classList.remove('open'); };
+  $('editor').addEventListener('input', () => { $('editor-out').textContent = $('editor').innerText.replace(/\n/g, '|'); });
+  $('key').onkeydown = (e) => { $('keyout').textContent = e.key; };
+  $('file').onchange = () => { $('fileout').textContent = $('file').files[0].name; };
+  fetch('/api/data');
+</script>

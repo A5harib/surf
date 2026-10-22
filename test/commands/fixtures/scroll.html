@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>Scroll</title>
+<style>body{margin:0} #box{height:200px;width:300px;overflow:auto;border:1px solid #333} .row{height:40px} #list div{height:60px}</style>
+<h1>Scroll</h1>
+<div id="box"><div id="inner" style="height:1500px"><div class="row" id="first-row">row 1</div><button id="in-box">in box</button></div></div>
+<div id="list"></div><div id="sentinel" style="height:10px"></div><div id="status">pages: 0</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let page = 0;
+  const add = (items) => { for (const t of items) { const d = document.createElement('div'); d.textContent = t; $('list').appendChild(d); } $('status').textContent = 'pages: ' + page; };
+  add(Array.from({ length: 20 }, (_, i) => 'first ' + i)); // about 1200px so the page scrolls
+  new IntersectionObserver(async (es) => {
+    if (!es[0].isIntersecting || page >= 2) return;
+    page++;
+    const r = await (await fetch('/api/more?page=' + page)).json();
+    add(r.items);
+  }).observe($('sentinel'));
+</script>

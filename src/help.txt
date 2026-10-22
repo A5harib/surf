@@ -1,33 +1,56 @@
 surf: a persistent Chrome for agents. Logins survive between runs.
-
 The browser starts on first use and stays warm. Every command is one quick call.
 
-  surf open <url> [--snap] [--new] [--wait load|networkidle]
+LOOK
+  surf open <url> [--new] [--wait load|networkidle]   go to a page, prints title and url
   surf snap [--max N]              page as text, interactive elements get @refs
-  surf text [target]               readable page text
-  surf html [target] [--out f]     outer HTML of the page or an element
-  surf screenshot [file] [--full] [--el target] [--jpeg]
+  surf find <query>                where is "sign in"? prints refs or selectors
+  surf links [filter]              every link as: text -> url
+  surf text [target] | html [target] [--out f]        page text, or outer HTML
+  surf screenshot [file] [--full] [--max-height N] [--el target] [--scale 0.5] [--jpeg]
+  surf marks [file]                screenshot with @ref boxes drawn on it
+  surf pdf [file]                  page as PDF (headless only)
 
-  surf click <target> [--double] [--button right]
-  surf fill <target> <text> [--enter]
-  surf type [target] <text> [--enter] [--delay ms]
-  surf press <key>                 Enter, Tab, Control+a, ArrowDown...
-  surf select <target> <option>
-  surf check|uncheck|hover <target>
-  surf upload <target> <file...>
-  surf scroll [down|up|top|bottom|@ref] [px]
+ACT (each prints ok, navigated -> url, opened new tab N -> url, plus any dialog or download)
+  surf click <target> [--double] [--button right]      also: rightclick, dblclick
+  surf clickxy <x> <y> [--scale s] | at <x> <y>        click or identify a point on a screenshot
+  surf fill <target> <text> [--enter]   replace text: input, textarea, select, editor
+  surf type [@ref] <text> [--into] [--clear] [--enter] [--delay ms]   append at the cursor
+  surf press <key> [target]        Enter, Tab, Control+a, ArrowDown...
+  surf select <target> <option>    native select or custom dropdown, by label or value
+  surf check|uncheck|hover|focus <target>
+  surf drag <from> <to> | upload <target> <file...>
+  surf scroll [down|up|left|right|top|bottom] [px]     the page
+  surf scroll @e5 down 400         inside a scrollable panel; says "end reached" when done
+  surf wait <ms|target> | --text "..." | --url "**/x" | --load [networkidle]
+  surf wait --gone <target> | --idle                   until it disappears / network is quiet
+  surf dialog accept|dismiss [text] [--keep]           answer the next confirm or prompt
+  surf eval <js>                   expression or statements ("return x"), prints JSON
 
-  surf wait <ms|target> | --text "..." | --url "**/x" | --load networkidle
-  surf eval <js>                   runs in the page, prints the result
+Action flags: --snap (snapshot after), --diff (only what changed), --timeout ms (default 5000).
+A click that is covered or off screen is retried: scroll, force, then a JS click (reported).
+Alerts and beforeunload are accepted, confirms too unless "dialog dismiss". Downloads go
+to <home>/downloads and the path is printed.
+
+INSPECT
+  surf console [--clear] [--max N]    page logs and errors (last 200)
+  surf network [--filter s] [--clear] requests with status and time (last 200)
+  surf cookies [get|clear] [domain] | storage [--session]
+  surf viewport <w> <h> | mobile | tablet | desktop
+  surf fast [off|lite|text]        block ads, trackers, fonts (lite) and images (text)
+
+BROWSER
   surf back | forward | reload | url | title
-  surf tabs | tab <n> | tab new [url] | tab close [n]
-
-  surf show                        open the profile in a normal window to sign in
-  surf hide                        back to headless
+  surf tabs | tab <n> | tab new [url] | tab close [n]      tabs count from 1
+  surf show / hide                 visible window to sign in / back to headless
   surf status | stop
-
   surf batch "open x.com ;; snap"  many commands, one call (or pipe lines on stdin)
 
-Targets: @e3 from the last snap, or a selector: "#id", "text=Sign in",
-"role=button[name=Save]". Add --snap to any action to get the new page back.
+SETUP AND AGENTS
+  surf setup                       write surf instructions into every installed agent's global config
+  surf do "<task>" [--agent claude|gemini|codex|opencode]   hand a task to an installed agent CLI
+  surf mcp                         MCP server over stdio
+
+Targets: @e3 from the last snap (@f1e3 inside a frame), or a selector: "#id",
+"text=Sign in", role=button[name="Sign in"] (quote names with spaces).
 Add --json for machine output. SURF_HOME picks a separate profile and browser.
