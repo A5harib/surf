@@ -89,6 +89,22 @@ function headlessUA(version) {
   return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
+// The same UA again through CDP, with the client hints a real Chrome sends (--user-agent leaves the
+// high-entropy hints empty). Measured: Reddit went from a reCAPTCHA wall 0/30 to through 16/16.
+function uaOverride(version) {
+  const major = version.split('.')[0];
+  const brands = [{ brand: 'Google Chrome', version: major }, { brand: 'Chromium', version: major }, { brand: 'Not.A/Brand', version: '99' }];
+  return {
+    userAgent: headlessUA(version), acceptLanguage: 'en-US,en',
+    platform: WIN ? 'Win32' : process.platform === 'darwin' ? 'MacIntel' : 'Linux x86_64',
+    userAgentMetadata: {
+      brands, fullVersionList: brands.map((b) => ({ ...b, version: b.brand === 'Not.A/Brand' ? '99.0.0.0' : version })),
+      fullVersion: version, platform: WIN ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux',
+      platformVersion: WIN ? '10.0.0' : '', architecture: 'x86', model: '', mobile: false, bitness: '64', wow64: false,
+    },
+  };
+}
+
 // ---- process helpers -------------------------------------------------------
 
 const alive = (pid) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -344,6 +360,7 @@ export class Session {
   #track(p) {
     if (this.seen.has(p)) return;
     this.seen.add(p);
+    if (!this.headed && this.ua) this.context.newCDPSession(p).then((c) => c.send('Emulation.setUserAgentOverride', this.ua)).catch(() => {});
     p.on('framenavigated', (f) => { if (f === p.mainFrame()) this.#snap(); });
     p.on('close', () => { // closing a window fires one per tab, so remember when the burst began
       const now = Date.now();
@@ -447,6 +464,7 @@ export class Session {
         '--screen-info={1920x1080}'); // headless reports an 800x600 monitor otherwise
       const v = chromeVersion(exe);
       if (v) args.push(`--user-agent=${headlessUA(v)}`);
+      this.ua = v ? uaOverride(v) : null;
     }
     args.push('about:blank'); // tabs are restored after attach, once fast mode and page hooks are in place
     const T = [performance.now()];
