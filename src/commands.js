@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as snap from './snapshot.js';
+import * as fast from './fastact.js';
 import { SHOTS, HOME, PROFILE } from './paths.js';
 
 // Sibling modules are optional: a missing or broken one must not stop the daemon booting.
@@ -89,6 +90,7 @@ function hookPage(page) {
   if (st) return st;
   st = { console: [], net: [], pending: new Set(), inflight: new Set(), navCount: 0, docLoads: 0, navPending: 0 };
   PAGES.set(page, st);
+  fast.hook(page).catch(() => {}); // own CDP session for the fast action path, ready before the first click
   const byReq = new Map();
 
   page.on('console', (m) => {
@@ -268,12 +270,8 @@ async function settle(page, st, mark, quiet = 50, cap = 250, ignore = new Set())
       if (!navigating()) await quietWait(quiet, cap);
     }
   }
-  if (navigating()) {
-    await until(() => st.navPending === 0, NAV_CAP);
-    // readyState, not waitForLoadState: a page restored from the back/forward cache fires no lifecycle events.
-    await race(page.waitForFunction(() => document.readyState !== 'loading', null, { timeout: NAV_CAP }), NAV_CAP + 500);
-    await quietWait(40, 150); // SPA routes render just after DOMContentLoaded
-  }
+  // In page: DOMContentLoaded (or already past it, as after a back/forward cache restore), then 20ms of DOM quiet.
+  if (navigating()) await fast.settleNav(page, st, { cap: NAV_CAP });
 }
 
 const snapOf = (page, f) => (f.diff && typeof snap.snapshotDiff === 'function' ? snap.snapshotDiff(page, f) : snap.snapshot(page, f));
@@ -283,13 +281,18 @@ async function act(s, f, fn) {
   let page = await s.page();
   const st = pst(page);
   const t0 = Date.now(), mark = st.navCount, docs = st.docLoads, before = page.url();
-  const info = { notes: [], download: false };
+  const info = { notes: [], download: false, fast: null };
   const hanging = new Set(st.inflight);
   await fn(page, info);
 
   const popup = () => events.find((e) => e.kind === 'tab' && e.t >= t0 && e.page !== page && !e.page.isClosed())?.page;
   let np = popup();
-  if (!np && !page.isClosed()) await settle(page, st, mark, 50, 250, hanging);
+  if (!np && !page.isClosed()) {
+    if (info.fast) { // fast path: one barrier, a short quiet window, navigation and fetch handed to settleNav (src/fastact.js)
+      const a = await fast.finish(page, st, { navCount: mark, docLoads: docs }, info.fast, { skip: () => events.some((e) => e.kind === 'download' && e.t >= t0) });
+      if (a.popup && !popup()) await until(popup, 2000); // a new tab exists; Playwright's 'page' event is a few ms behind
+    } else await settle(page, st, mark, 50, 250, hanging);
+  }
   np = np || popup();
   if (info.download) await until(() => events.some((e) => e.kind === 'download' && e.t >= t0), 2000);
 
@@ -951,6 +954,7 @@ export const commands = {
 
   async snap(s, [sel], f) {
     const page = await s.page();
+    await fast.quiet(page); // one evaluate; returns at once unless the DOM changed in the last 40ms
     const out = await snap.snapshot(page, { ...f, selector: sel });
     const notes = popupLines(s), hint = await hintFor(page);
     return typeof out === 'string' && (notes.length || hint) ? [...notes, out, hint].filter(Boolean).join('\n') : out;
@@ -1006,6 +1010,12 @@ export const commands = {
 
   async click(s, [t], f) {
     return act(s, f, async (page, info) => {
+      // Plain left click on a ref or CSS selector: one evaluate plus CDP mouse events. Anything unusual (covered, animating,
+      // hidden, inside a frame, a Playwright selector engine) returns { fb } and takes the Playwright path below, unchanged.
+      if (!f.double && (!f.button || f.button === 'left')) {
+        const r = await fast.click(page, t, pst(page));
+        if (r.done) { info.fast = r; if (r.download) info.download = true; return; }
+      }
       const el = await target(s, t, f);
       await clickEl(el, f, info, t, { button: f.button || 'left', double: !!f.double });
     });
@@ -1014,6 +1024,12 @@ export const commands = {
   // fill replaces the value: input, textarea, select, combobox, contenteditable editor.
   async fill(s, [t, ...text], f) {
     return act(s, f, async (page, info) => {
+      const r = await fast.fill(page, t, text.join(' '), pst(page)); // text input or textarea: focus and select in page, then Input.insertText
+      if (r.done) {
+        info.fast = r;
+        if (f.enter) { await page.keyboard.press('Enter'); r.wait = true; }
+        return;
+      }
       const el = await target(s, t, f);
       const used = await fillEl(page, el, text.join(' '), f, info, t);
       if (f.enter) await used.press('Enter', { timeout: timeout(f) }).catch(fail(t, timeout(f)));
@@ -1023,6 +1039,7 @@ export const commands = {
   // type "text" -> into the focused element; type @e3 "text" -> focus that first. Appends at the caret.
   async type(s, args, f) {
     return act(s, f, async (page, info) => {
+      info.fast = await fast.arm(page, pst(page), !!f.enter);
       let text = args.join(' ');
       if (args.length > 1 && (REF.test(args[0]) || f.into)) {
         const el = await target(s, args[0], f);
@@ -1038,6 +1055,7 @@ export const commands = {
   async press(s, [key, t], f) {
     if (!key) throw new Error('missing key. Examples: Enter, Tab, Control+a, ArrowDown');
     return act(s, f, async (page, info) => {
+      info.fast = await fast.arm(page, pst(page), true); // Enter and Space can submit, toggle or navigate
       if (t) { const el = await target(s, t, f); if (!await el.evaluate(FOCUS_END)) await clickEl(el, f, info, t); }
       await page.keyboard.press(key);
     });
@@ -1045,7 +1063,7 @@ export const commands = {
 
   async select(s, [t, ...vals], f) {
     if (!vals.length) throw new Error('missing option. Example: surf select #country "Pakistan"');
-    return act(s, f, async (page, info) => selectOpt(page, await target(s, t, f), vals, f, info, t));
+    return act(s, f, async (page, info) => { info.fast = await fast.arm(page, pst(page), true); return selectOpt(page, await target(s, t, f), vals, f, info, t); });
   },
 
   async check(s, [t], f) { return toggle(s, t, f, true); },

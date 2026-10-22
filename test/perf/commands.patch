@@ -1,0 +1,367 @@
+--- a/src/commands.js
++++ b/src/commands.js
+@@ -6,6 +6,7 @@
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import * as snap from './snapshot.js';
++import * as fast from './fastact.js';
+ import { SHOTS, HOME, PROFILE } from './paths.js';
+ 
+ // Sibling modules are optional: a missing or broken one must not stop the daemon booting.
+@@ -89,6 +90,7 @@
+   if (st) return st;
+   st = { console: [], net: [], pending: new Set(), inflight: new Set(), navCount: 0, docLoads: 0, navPending: 0 };
+   PAGES.set(page, st);
++  fast.hook(page).catch(() => {}); // own CDP session for the fast action path, ready before the first click
+   const byReq = new Map();
+ 
+   page.on('console', (m) => {
+@@ -268,12 +270,8 @@
+       if (!navigating()) await quietWait(quiet, cap);
+     }
+   }
+-  if (navigating()) {
+-    await until(() => st.navPending === 0, NAV_CAP);
+-    // readyState, not waitForLoadState: a page restored from the back/forward cache fires no lifecycle events.
+-    await race(page.waitForFunction(() => document.readyState !== 'loading', null, { timeout: NAV_CAP }), NAV_CAP + 500);
+-    await quietWait(40, 150); // SPA routes render just after DOMContentLoaded
+-  }
++  // In page: DOMContentLoaded (or already past it, as after a back/forward cache restore), then 20ms of DOM quiet.
++  if (navigating()) await fast.settleNav(page, st, { cap: NAV_CAP });
+ }
+ 
+ const snapOf = (page, f) => (f.diff && typeof snap.snapshotDiff === 'function' ? snap.snapshotDiff(page, f) : snap.snapshot(page, f));
+@@ -283,13 +281,18 @@
+   let page = await s.page();
+   const st = pst(page);
+   const t0 = Date.now(), mark = st.navCount, docs = st.docLoads, before = page.url();
+-  const info = { notes: [], download: false };
++  const info = { notes: [], download: false, fast: null };
+   const hanging = new Set(st.inflight);
+   await fn(page, info);
+ 
+   const popup = () => events.find((e) => e.kind === 'tab' && e.t >= t0 && e.page !== page && !e.page.isClosed())?.page;
+   let np = popup();
+-  if (!np && !page.isClosed()) await settle(page, st, mark, 50, 250, hanging);
++  if (!np && !page.isClosed()) {
++    if (info.fast) { // fast path: one barrier, a short quiet window, navigation and fetch handed to settleNav (src/fastact.js)
++      const a = await fast.finish(page, st, { navCount: mark, docLoads: docs }, info.fast, { skip: () => events.some((e) => e.kind === 'download' && e.t >= t0) });
++      if (a.popup && !popup()) await until(popup, 2000); // a new tab exists; Playwright's 'page' event is a few ms behind
++    } else await settle(page, st, mark, 50, 250, hanging);
++  }
+   np = np || popup();
+   if (info.download) await until(() => events.some((e) => e.kind === 'download' && e.t >= t0), 2000);
+ 
+@@ -951,6 +954,7 @@
+ 
+   async snap(s, [sel], f) {
+     const page = await s.page();
++    await fast.quiet(page); // one evaluate; returns at once unless the DOM changed in the last 40ms
+     const out = await snap.snapshot(page, { ...f, selector: sel });
+     const notes = popupLines(s), hint = await hintFor(page);
+     return typeof out === 'string' && (notes.length || hint) ? [...notes, out, hint].filter(Boolean).join('\n') : out;
+@@ -1006,6 +1010,12 @@
+ 
+   async click(s, [t], f) {
+     return act(s, f, async (page, info) => {
++      // Plain left click on a ref or CSS selector: one evaluate plus CDP mouse events. Anything unusual (covered, animating,
++      // hidden, inside a frame, a Playwright selector engine) returns { fb } and takes the Playwright path below, unchanged.
++      if (!f.double && (!f.button || f.button === 'left')) {
++        const r = await fast.click(page, t, pst(page));
++        if (r.done) { info.fast = r; if (r.download) info.download = true; return; }
++      }
+       const el = await target(s, t, f);
+       await clickEl(el, f, info, t, { button: f.button || 'left', double: !!f.double });
+     });
+@@ -1014,6 +1024,12 @@
+   // fill replaces the value: input, textarea, select, combobox, contenteditable editor.
+   async fill(s, [t, ...text], f) {
+     return act(s, f, async (page, info) => {
++      const r = await fast.fill(page, t, text.join(' '), pst(page)); // text input or textarea: focus and select in page, then Input.insertText
++      if (r.done) {
++        info.fast = r;
++        if (f.enter) { await page.keyboard.press('Enter'); r.wait = true; }
++        return;
++      }
+       const el = await target(s, t, f);
+       const used = await fillEl(page, el, text.join(' '), f, info, t);
+       if (f.enter) await used.press('Enter', { timeout: timeout(f) }).catch(fail(t, timeout(f)));
+@@ -1023,6 +1039,7 @@
+   // type "text" -> into the focused element; type @e3 "text" -> focus that first. Appends at the caret.
+   async type(s, args, f) {
+     return act(s, f, async (page, info) => {
++      info.fast = await fast.arm(page, pst(page), !!f.enter);
+       let text = args.join(' ');
+       if (args.length > 1 && (REF.test(args[0]) || f.into)) {
+         const el = await target(s, args[0], f);
+@@ -1038,6 +1055,7 @@
+   async press(s, [key, t], f) {
+     if (!key) throw new Error('missing key. Examples: Enter, Tab, Control+a, ArrowDown');
+     return act(s, f, async (page, info) => {
++      info.fast = await fast.arm(page, pst(page), true); // Enter and Space can submit, toggle or navigate
+       if (t) { const el = await target(s, t, f); if (!await el.evaluate(FOCUS_END)) await clickEl(el, f, info, t); }
+       await page.keyboard.press(key);
+     });
+@@ -1045,7 +1063,7 @@
+ 
+   async select(s, [t, ...vals], f) {
+     if (!vals.length) throw new Error('missing option. Example: surf select #country "Pakistan"');
+-    return act(s, f, async (page, info) => selectOpt(page, await target(s, t, f), vals, f, info, t));
++    return act(s, f, async (page, info) => { info.fast = await fast.arm(page, pst(page), true); return selectOpt(page, await target(s, t, f), vals, f, info, t); });
+   },
+ 
+   async check(s, [t], f) { return toggle(s, t, f, true); },
+--- /dev/null
++++ b/src/fastact.js
+@@ -0,0 +1,251 @@
++// Prototype of the fast action path. In the patch this file becomes src/fastact.js.
++//
++// Idea: Playwright's click() and fill() spend their time on things an agent does not need on every call:
++// a stability check over two animation frames (~30ms), scrollIntoViewIfNeeded, a hit-target retry loop,
++// an Input epilogue, element handles that must be created and disposed (3 round trips) and then
++// settle(), which always waits >= 50ms for the DOM to be quiet. agent-browser skips all of it.
++//
++// Here the whole decision is made in ONE page.evaluate (resolve ref or plain CSS, scroll into view if
++// needed, hit-test the centre, check the element is enabled and not animating). If any check fails the
++// caller falls back to the old Playwright path unchanged, so every existing error message and
++// recovery (overlay retry, force click, js click) still works.
++// Input then goes over a CDP session of our own: mouseMoved/mousePressed/mouseReleased are sent
++// pipelined (CDP keeps order per session), fill is focus+select in page then Input.insertText.
++//
++// What replaces the 50ms settle:
++//  * every action ends with ONE barrier evaluate. Renderer-side signals (Page.frameScheduledNavigation,
++//    Page.frameRequestedNavigation, Page.navigatedWithinDocument) travel on the same pipe as the
++//    evaluate result, so anything the click started synchronously is already counted when it returns.
++//  * Target.targetCreated (browser session) is counted the same way: a popup is known to exist even
++//    though Playwright's 'page' event is still ~20ms away.
++//  * clicks then give the page one short window (20ms, repeated while the DOM keeps changing, cap 250)
++//    for setTimeout(0)/rAF/microtask follow-ups. fill/type give none: their effects are synchronous.
++//  * navigation, in-flight fetch/XHR or a lost context hand over to the existing settle() unchanged.
++//  * snap (and any read command) should call quiet() first: it is one evaluate and returns at once if
++//    nothing mutated in the last 40ms, so a snapshot never shows a half-rendered result.
++
++const K = Symbol.for('surf.q');
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const race = (p, ms) => { let t; return Promise.race([Promise.resolve(p).catch(() => undefined), new Promise((r) => { t = setTimeout(r, ms); })]).finally(() => clearTimeout(t)); };
++
++// ---- in page ---------------------------------------------------------------------------------
++
++// Resolve + checks. mode 'click' or 'fill'. Returns { fb } to fall back or { x, y, n0, ... } to go.
++const PRE = ([id, sel, mode, text]) => {
++  const K = Symbol.for('surf.q');
++  let q = window[K];
++  if (!q) { q = window[K] = { n: 0, t: 0 }; new MutationObserver(() => { q.n++; q.t = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
++  let e;
++  if (id) { const S = window[Symbol.for('surf.state')]; e = S && S.refs.get(id); }
++  else { try { e = document.querySelector(sel); } catch { return { fb: 'selector' }; } }
++  if (!e || !e.isConnected) return { fb: 'gone' };
++  if (e.ownerDocument !== document) return { fb: 'frame' };
++  if (e.disabled || e.closest('fieldset:disabled') || e.getAttribute('aria-disabled') === 'true') return { fb: 'disabled' };
++  const cs = getComputedStyle(e);
++  if (cs.visibility === 'hidden' || cs.display === 'none') return { fb: 'hidden' };
++  let r = e.getBoundingClientRect();
++  if (r.width === 0 && r.height === 0) return { fb: 'hidden' };
++  if (mode === 'fill') {
++    const type = (e.type || '').toLowerCase();
++    const okType = e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && ['', 'text', 'search', 'url', 'tel', 'password', 'email', 'number'].includes(type));
++    if (!okType || e.readOnly) return { fb: 'kind' };
++    if (!text || (e.tagName === 'INPUT' && /[\r\n]/.test(text)) || (type === 'number' && !/^[-+0-9.eE]*$/.test(text))) return { fb: 'text' };
++    e.focus();
++    if (document.activeElement !== e) return { fb: 'focus' };
++    e.select();
++    return { ok: true, n0: q.n };
++  }
++  // Running animations/transitions on the element or an ancestor mean it may be moving: let Playwright wait for it.
++  if (e.getAnimations) for (let n = e, i = 0; n && i < 8; n = n.parentElement, i++) if (n.getAnimations().some((a) => a.playState === 'running')) return { fb: 'animating' };
++  if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) { e.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); r = e.getBoundingClientRect(); }
++  const x = Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 1), y = Math.min(Math.max(r.top + r.height / 2, 1), innerHeight - 1);
++  let t = document.elementFromPoint(x, y);
++  while (t && t.shadowRoot && t.shadowRoot.elementFromPoint) { const u = t.shadowRoot.elementFromPoint(x, y); if (!u || u === t) break; t = u; }
++  if (!t || (t !== e && !e.contains(t) && !t.contains(e))) return { fb: 'covered' };
++  return { x, y, n0: q.n, download: !!e.closest('a[download]') };
++};
++
++// After the action: give the page one quiet window when asked. Returns whether the DOM moved at all.
++const POST = async ([n0, quiet, cap, wait]) => {
++  const q = window[Symbol.for('surf.q')];
++  if (!q) return { moved: true };
++  if (wait) {
++    const t0 = performance.now();
++    for (;;) { const a = q.n; await new Promise((r) => setTimeout(r, quiet)); if (q.n === a || performance.now() - t0 > cap) break; }
++  }
++  return { moved: q.n !== n0 };
++};
++
++// Cheap read barrier: resolves at once when the DOM has been still for `still` ms.
++const QUIET = async ([still, cap]) => {
++  const q = window[Symbol.for('surf.q')];
++  if (!q) return true;
++  const t0 = performance.now();
++  while (performance.now() - q.t < still && performance.now() - t0 < cap) await new Promise((r) => setTimeout(r, still - (performance.now() - q.t) + 1));
++  return true;
++};
++
++// ---- per page / per browser state ------------------------------------------------------------
++
++const PAGE = new WeakMap();   // page -> Promise<{ c, sig }>
++const BROWSER = new WeakMap(); // browser -> Promise<{ n }>
++
++export function hook(page) {
++  let p = PAGE.get(page);
++  if (p) return p;
++  p = (async () => {
++    const st = { c: await page.context().newCDPSession(page), sig: 0 };
++    st.c.on('Page.frameScheduledNavigation', (e) => { if (e.delay < 0.5) st.sig++; });
++    st.c.on('Page.frameRequestedNavigation', () => { st.sig++; });
++    st.c.on('Page.navigatedWithinDocument', () => { st.sig++; });
++    await st.c.send('Page.enable');
++    return st;
++  })();
++  PAGE.set(page, p);
++  p.catch(() => PAGE.delete(page));
++  return p;
++}
++
++export function watchTargets(browser) {
++  let p = BROWSER.get(browser);
++  if (p) return p;
++  p = (async () => {
++    const st = { n: 0 };
++    const b = await browser.newBrowserCDPSession();
++    let armed = false;
++    b.on('Target.targetCreated', (e) => { if (armed && e.targetInfo.type === 'page') st.n++; });
++    await b.send('Target.setDiscoverTargets', { discover: true });
++    await sleep(0);
++    armed = true;
++    return st;
++  })();
++  BROWSER.set(browser, p);
++  p.catch(() => BROWSER.delete(browser));
++  return p;
++}
++
++// Everything the caller must remember about "before the action".
++export async function begin(page, nav) {
++  const [h, tg] = await Promise.all([hook(page), watchTargets(page.context().browser())]);
++  return { h, tg, sig: h.sig, targets: tg.n, pre: new Set(nav ? nav.inflight : []) };
++}
++
++// ---- actions -------------------------------------------------------------------------------
++
++const isRef = /^@?(f\d+)?e\d+$/;
++// Only plain refs and plain CSS take the fast path. Anything with a Playwright engine goes the old way.
++const fastTarget = (t) => {
++  if (!t) return null;
++  if (isRef.test(t)) return /^@?f/.test(t) ? null : [t.replace(/^@/, ''), null];
++  if (/^(text|role|xpath|css|id|data-testid|internal|nth|label|placeholder|alt|title)[:=]|^\/\/|>>|:has-text|:text|:visible|:nth-match|:right-of|:left-of|:above|:below|:near|:light|:is\(/i.test(t)) return null;
++  return [null, t];
++};
++
++// Returns { fb } (nothing was done, use the old path) or { done: true, ctx, moved, download }.
++export async function click(page, t, nav) {
++  const tgt = fastTarget(t);
++  if (!tgt) return { fb: 'engine' };
++  const ctx = await begin(page, nav);
++  const r = await page.evaluate(PRE, [tgt[0], tgt[1], 'click']);
++  if (r.fb) return r;
++  const c = ctx.h.c, { x, y } = r;
++  await Promise.all([
++    c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
++    c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 }),
++    c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }),
++  ]);
++  return { done: true, ctx, n0: r.n0, download: r.download, wait: true };
++}
++
++export async function fill(page, t, text, nav) {
++  const tgt = fastTarget(t);
++  if (!tgt) return { fb: 'engine' };
++  const ctx = await begin(page, nav);
++  const r = await page.evaluate(PRE, [tgt[0], tgt[1], 'fill', text]);
++  if (r.fb) return r;
++  await ctx.h.c.send('Input.insertText', { text });
++  return { done: true, ctx, n0: r.n0, wait: false };
++}
++
++// For actions that still go through Playwright (press, type, select): install the observer and take the "before"
++// marks so finish() can replace the fixed 50ms settle. `wait` = give the page its quiet window afterwards.
++export async function arm(page, nav, wait = true) {
++  const ctx = await begin(page, nav);
++  const n0 = await race(page.evaluate(() => {
++    const K = Symbol.for('surf.q');
++    if (!window[K]) { const q = window[K] = { n: 0, t: 0 }; new MutationObserver(() => { q.n++; q.t = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
++    return window[K].n;
++  }), 2000);
++  return { ctx, n0: n0 ?? 0, wait };
++}
++
++// In page, after a navigation committed: wait for the document to leave 'loading' (DOMContentLoaded), then for the DOM to
++// be still for `quiet` ms. Replaces waitForFunction (rAF polling, up to 16ms late) + a fixed 40ms quiet window.
++const NAV_READY = ([quiet, cap]) => new Promise((res) => {
++  const end = performance.now() + cap;
++  const win = () => {
++    const q = window[Symbol.for('surf.q')];
++    let n = q ? q.n : 0;
++    const tick = () => { if (!q || q.n === n || performance.now() > end) res(true); else { n = q.n; setTimeout(tick, quiet); } };
++    setTimeout(tick, quiet);
++  };
++  if (document.readyState !== 'loading') win(); else document.addEventListener('DOMContentLoaded', win, { once: true });
++  setTimeout(res, cap);
++});
++
++// Event driven version of the navigation branch of settle(): used for fast actions, and a drop-in for settle() itself.
++export async function settleNav(page, nav, { cap = 10000, quiet = 20 } = {}) {
++  for (let i = 0; i < 4; i++) {
++    const m = nav.navCount;
++    const end = Date.now() + cap;
++    while (nav.navPending > 0 && Date.now() < end) await sleep(4);
++    // Make sure the page has an observer: a fresh document has none yet.
++    const r = await race(page.evaluate(([qt, c]) => {
++      const K = Symbol.for('surf.q');
++      if (!window[K]) { const q = window[K] = { n: 0, t: 0 }; new MutationObserver(() => { q.n++; q.t = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
++      return true;
++    }, [quiet, cap]), 2000);
++    const r2 = r === undefined ? undefined : await race(page.evaluate(NAV_READY, [quiet, 300]), cap);
++    if (r2 !== undefined && nav.navCount === m && nav.navPending === 0) return;
++  }
++}
++
++// After a fast action: the barrier, the short quiet window, and whatever the action set in motion.
++// `nav` is the page's hook state from commands.js (navCount, navPending, docLoads, inflight).
++// Returns { popup } where popup = a new tab target exists (the caller waits for Playwright's 'page' event).
++export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip = () => false } = {}) {
++  const mark = marks.navCount, docs = marks.docLoads;
++  const r = await race(page.evaluate(POST, [a.n0, quiet, cap, a.wait]), cap + 600);
++  const popup = a.ctx.tg.n !== a.ctx.targets;
++  if (a.ctx.h.sig !== a.ctx.sig) {
++    // The renderer announced a navigation. Playwright's request/response events lag it, and a response arriving
++    // clears navPending before the commit, which would let a settle return on the old URL. Wait for the commit
++    // (framenavigated), or for the signal to turn out to be a download / same-URL no-op.
++    const end = Date.now() + 1000;
++    let idle = 0; // the request finished but nothing committed: a download or a 204
++    while (nav.navCount === mark && !skip() && Date.now() < end) {
++      if (nav.docLoads !== docs && nav.navPending === 0) { idle ||= Date.now(); if (Date.now() - idle > 150) break; } else idle = 0;
++      await sleep(5);
++    }
++  }
++  const navigating = () => nav.navCount !== mark || nav.navPending > 0;
++  if (r === undefined || navigating()) await settleNav(page, nav);
++  else {
++    // fetch/XHR this action started: wait for it, then one more window for the render that follows the response
++    const mine = () => [...nav.inflight].some((q) => !a.ctx.pre.has(q));
++    if (mine()) {
++      const end = Date.now() + 1500;
++      while (mine() && !navigating() && Date.now() < end) await sleep(5);
++      if (navigating()) await settleNav(page, nav);
++      else await race(page.evaluate(POST, [a.n0, quiet, cap, true]), cap + 600);
++    }
++  }
++  return { popup };
++}
++
++// Before a read (snap, text, find ...): do not return a half-rendered DOM.
++export async function quiet(page, still = 40, cap = 400) {
++  await race(page.evaluate(QUIET, [still, cap]), cap + 500);
++}
++
++export const _internals = { PRE, POST, QUIET, fastTarget, NAV_READY };
