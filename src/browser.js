@@ -136,11 +136,14 @@ async function waitUnlocked(ms) {
 function readChromeState() { try { return JSON.parse(fs.readFileSync(CHROME_STATE, 'utf8')); } catch { return null; } }
 
 // After a kill Chrome would greet a headed window with "restore pages?". Say it exited cleanly.
-function markClean() {
+// Chrome deletes session cookies (no expiry, used by many logins) at startup after a clean exit.
+// Marking the last run as crashed makes it keep them; --hide-crash-restore-bubble hides the
+// "restore pages?" prompt, so nothing visible changes. Logins made in `surf show` survive hide.
+function keepSessionCookies() {
   const f = path.join(PROFILE, 'Default', 'Preferences');
   try {
     const s = fs.readFileSync(f, 'utf8');
-    const t = s.replace(/"exit_type":"Crashed"/g, '"exit_type":"Normal"').replace(/"exited_cleanly":false/g, '"exited_cleanly":true');
+    const t = s.replace(/"exit_type":"Normal"/g, '"exit_type":"Crashed"').replace(/"exited_cleanly":true/g, '"exited_cleanly":false');
     if (t !== s) fs.writeFileSync(f, t);
   } catch {}
 }
@@ -285,7 +288,7 @@ export class Session {
     fs.mkdirSync(PROFILE, { recursive: true });
     try { fs.unlinkSync(PORT_FILE); } catch {} // no stale debug port for a future daemon to chase
     await this.#freeProfile();
-    markClean();
+    keepSessionCookies();
     const urls = [...this.tabs.filter(restorable), ...extra];
     const args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', '--disable-background-mode', ...OFFSCREEN, ...urls];
     const proc = spawn(exe, args, { detached: true, stdio: 'ignore' });
@@ -423,7 +426,7 @@ export class Session {
     const exe = findChrome();
     fs.mkdirSync(PROFILE, { recursive: true });
     try { fs.unlinkSync(PORT_FILE); } catch {}
-    markClean();
+    keepSessionCookies();
     this.hist = []; this.closeAt = this.lastClose = 0;
     const dport = await freePort();
     const args = [
