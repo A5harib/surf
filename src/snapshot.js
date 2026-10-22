@@ -478,7 +478,11 @@ function engine([o, root]) {
         if (tag === 'button' && !text && !lite && hoverLeft > 0 && !el.hidden && !cellMode && !el.textContent.trim() && hoverRow(el)) {
           hoverLeft--;
           addToken({ el, k: 'ref', hover: true });
+          return;
         }
+        // visibility:hidden (unlike display:none) hides only this box: a child can set
+        // visibility:visible again. Gmail's compose window sits under ten such wrappers.
+        if (el.checkVisibility()) for (const c of childList(el)) if (c.nodeType === 1) visit(c);
         return;
       }
     }
