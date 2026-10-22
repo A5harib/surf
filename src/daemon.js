@@ -4,56 +4,167 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { HOME, STATE } from './paths.js';
+import { HOME, STATE, LOCK } from './paths.js';
 import { Session } from './browser.js';
 import { run } from './commands.js';
 
-const token = crypto.randomBytes(16).toString('hex');
-const session = new Session();
-let queue = Promise.resolve();
+const stamp = () => `[${new Date().toISOString()}]`;
+const alive = (pid) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const readJSON = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 
-async function execAll(cmds) {
-  const results = [];
-  for (const c of cmds) {
-    const t0 = Date.now();
+// ---- one daemon per home ----------------------------------------------------
+// Two clients can start at once and both spawn us. The lock file is created with 'wx' (atomic),
+// so exactly one wins; the loser exits quietly and its client keeps polling daemon.json.
+function acquireLock() {
+  fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
+  for (let i = 0; i < 6; i++) {
     try {
-      const out = await run(session, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} });
-      results.push({ ok: true, out, ms: Date.now() - t0 });
+      const fd = fs.openSync(LOCK, 'wx', 0o600);
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      return true;
     } catch (e) {
-      results.push({ ok: false, error: (e?.message || String(e)).split('\n')[0], ms: Date.now() - t0 });
-      if (!c.flags?.continue) break;
+      if (e.code !== 'EEXIST') throw e;
     }
-    if (c.cmd === 'stop') { setTimeout(shutdown, 50); break; }
+    let txt, age;
+    try { txt = fs.readFileSync(LOCK, 'utf8'); age = Date.now() - fs.statSync(LOCK).mtimeMs; } catch { continue; } // vanished: retry
+    const pid = Number(txt);
+    // Holder is alive and either still booting (young lock) or has published a daemon.json under its pid: respect it.
+    // An old lock whose pid is alive but has no matching daemon.json is a recycled pid, not a daemon.
+    if (alive(pid) && (age < 30000 || readJSON(STATE)?.pid === pid)) return false;
+    if (!pid && age < 2000) return false; // winner between open and write
+    try { if (fs.readFileSync(LOCK, 'utf8') === txt) fs.unlinkSync(LOCK); } catch {} // stale: remove only if unchanged
   }
-  return results;
+  return false;
 }
 
-const server = http.createServer(async (req, res) => {
-  if (req.headers['x-surf-token'] !== token) { res.writeHead(403); res.end(); return; }
-  if (req.url === '/health') { res.end('ok'); return; }
-  let body = '';
-  for await (const chunk of req) body += chunk;
-  let cmds;
-  try { cmds = JSON.parse(body).cmds; } catch { res.writeHead(400); res.end(); return; }
-  const job = queue.then(() => execAll(cmds));
-  queue = job.catch(() => {});
-  const results = await job;
-  const out = JSON.stringify({ results });
-  res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(out) });
-  res.end(out);
-});
+if (!acquireLock()) process.exit(0);
+
+// ---- state ------------------------------------------------------------------
+
+const token = crypto.randomBytes(16).toString('hex');
+const tokenBuf = Buffer.from(token);
+const session = new Session();
+const started = Date.now();
+const idleMs = (Number(process.env.SURF_IDLE_MINUTES) || 0) * 60000;
+const debug = !!process.env.SURF_DEBUG;
+let queue = Promise.resolve();
+let lastActive = Date.now();
+let inflight = 0;
+let port = 0;
+let down = null;
+
+function writeState() {
+  fs.writeFileSync(STATE, JSON.stringify({ port, token, pid: process.pid, started }), { mode: 0o600 });
+}
+
+// Teardown without exiting, so `stop` can answer after Chrome is really gone and the lock is free.
+function teardown() {
+  return (down ||= (async () => {
+    try { await session.close(); } catch {}
+    try { if (readJSON(STATE)?.pid === process.pid) fs.unlinkSync(STATE); } catch {}
+    try { if (fs.readFileSync(LOCK, 'utf8') === String(process.pid)) fs.unlinkSync(LOCK); } catch {}
+  })());
+}
 
 async function shutdown() {
-  try { await session.close(); } catch {}
-  try { if (JSON.parse(fs.readFileSync(STATE, 'utf8')).pid === process.pid) fs.unlinkSync(STATE); } catch {}
+  await teardown();
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+// A stray Playwright rejection must not take the browser's owner down with it.
+process.on('uncaughtException', (e) => console.log(stamp(), 'uncaught', e?.stack || e));
+process.on('unhandledRejection', (e) => console.log(stamp(), 'unhandled', e?.stack || e));
 
-fs.mkdirSync(HOME, { recursive: true });
-server.listen(0, '127.0.0.1', () => {
-  const { port } = server.address();
-  fs.writeFileSync(STATE, JSON.stringify({ port, token, pid: process.pid, started: Date.now() }));
-  console.log(`[${new Date().toISOString()}] surf daemon ${process.pid} on ${port}`);
+// ---- running commands -------------------------------------------------------
+
+async function execAll(cmds) {
+  const results = [];
+  let stopping = false;
+  for (const c of cmds) {
+    const t0 = Date.now();
+    try {
+      let out;
+      try { out = await run(session, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} }); } catch (e) {
+        // Chrome died under the command. If it really is gone, ensure() relaunches it, so try once more.
+        if (!/closed|disconnected|Connection terminated/i.test(e?.message || '')) throw e;
+        await new Promise((r) => setTimeout(r, 150));
+        if (session.alive()) throw e;
+        out = await run(session, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} });
+      }
+      const r = { ok: true, out, ms: Date.now() - t0 };
+      const notice = session.takeNotice();
+      if (notice) r.notice = notice; // clients may print this on stderr; kept out of `out` so scripts parsing it are unaffected
+      results.push(r);
+    } catch (e) {
+      results.push({ ok: false, error: (e?.message || String(e)).split('\n')[0], ms: Date.now() - t0 });
+      if (!c.flags?.continue) break;
+    }
+    if (c.cmd === 'stop') { stopping = true; break; }
+  }
+  if (stopping) await teardown();
+  return { results, stopping };
+}
+
+// ---- http -------------------------------------------------------------------
+
+// A page in the user's browser can fire requests at 127.0.0.1. Browsers always send Origin on
+// cross-origin POSTs and cannot set x-surf-token, and a rebinding attack arrives with a foreign Host.
+const HOST_OK = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+function allowed(req) {
+  if (req.headers.origin !== undefined) return false;
+  if (!HOST_OK.test(req.headers.host || '')) return false;
+  const t = req.headers['x-surf-token'];
+  if (typeof t !== 'string') return false;
+  const b = Buffer.from(t);
+  return b.length === tokenBuf.length && crypto.timingSafeEqual(b, tokenBuf);
+}
+
+const MAX_BODY = 32 * 1024 * 1024;
+
+const server = http.createServer(async (req, res) => {
+  if (!allowed(req)) { res.writeHead(403); res.end(); return; }
+  if (req.url === '/health') { res.end('ok'); return; }
+  if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
+  const t0 = performance.now();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY) { res.writeHead(413); res.end(); req.destroy(); return; }
+    chunks.push(chunk);
+  }
+  let cmds;
+  try { cmds = JSON.parse(Buffer.concat(chunks).toString('utf8')).cmds; if (!Array.isArray(cmds)) throw 0; } catch { res.writeHead(400); res.end(); return; }
+  inflight++;
+  const job = queue.then(() => execAll(cmds));
+  queue = job.catch(() => {});
+  let done;
+  try { done = await job; } finally { inflight--; lastActive = Date.now(); }
+  const out = JSON.stringify({ results: done.results });
+  res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(out) });
+  res.end(out);
+  if (debug) console.log(stamp(), `req ${cmds.map((c) => c.cmd).join(' ')} total ${(performance.now() - t0).toFixed(1)}ms run ${done.results.map((r) => r.ms).join('+')}ms`);
+  if (done.stopping) setTimeout(() => process.exit(0), 20);
 });
+server.on('connection', (s) => s.setNoDelay(true)); // small request/response pairs: Nagle would add tens of ms on localhost
+
+server.listen(0, '127.0.0.1', () => {
+  port = server.address().port;
+  writeState();
+  console.log(`${stamp()} surf daemon ${process.pid} on ${port}`);
+  // Always-ready: start Chrome now, in parallel with the client's first request, instead of when it lands.
+  if (!process.env.SURF_LAZY) session.ensure().catch((e) => console.log(stamp(), 'early launch failed:', e.message));
+});
+
+// Keep daemon.json honest (a racing client may unlink it just after we wrote it) and enforce idle shutdown.
+// Idle never fires while a visible window is open: that is a person using it.
+setInterval(() => {
+  const st = readJSON(STATE);
+  if (port && (!st || st.pid !== process.pid)) { try { writeState(); } catch {} }
+  if (idleMs && !inflight && !session.headed && Date.now() - lastActive >= idleMs) {
+    console.log(stamp(), `idle for ${Math.round(idleMs / 60000)} min, shutting down`);
+    shutdown();
+  }
+}, 1000);

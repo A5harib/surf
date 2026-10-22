@@ -1,18 +1,39 @@
 // Chrome lifecycle. We spawn real Chrome ourselves (not playwright.launch) so the
 // window the user sees in headed mode is a plain browser: no automation banner,
 // no --enable-automation, Google sign-in works, the password manager works.
+//
+// Flags we refuse, and why:
+//   --disable-blink-features=AutomationControlled  hides navigator.webdriver but makes Chrome
+//       show the yellow "unsupported command-line flag" bar (it also eats 56px of viewport).
+//       We patch webdriver with an init script instead.
+//   --enable-automation / --no-sandbox / --password-store=basic / --use-mock-keychain
+//       automation bar, security, and what playwright.launch() adds. Never.
+//   --disable-background-networking, --disable-component-update, --disable-gpu, ...
+//       measured: no startup gain, only risk (numbers in test/lifecycle/run.js header).
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
-import { chromium } from 'playwright-core';
-import { PROFILE } from './paths.js';
+import { PROFILE, CHROME_STATE } from './paths.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const WIN = process.platform === 'win32';
+const PORT_FILE = path.join(PROFILE, 'DevToolsActivePort');
+const LOCK_FILE = path.join(PROFILE, WIN ? 'lockfile' : 'SingletonLock');
+const VIEW = { w: 1280, h: 800 };
+// Window minus viewport in headless new mode. Right on Windows; elsewhere we measure after connecting and fix up.
+const FRAME = WIN ? [16, 95] : [0, 0];
+const WEBDRIVER_OFF = `try{if(navigator.webdriver)Object.defineProperty(Navigator.prototype,'webdriver',{get:()=>false,configurable:true,enumerable:true})}catch{}`;
+
+// Playwright costs ~400ms to import. Load it lazily so it overlaps with Chrome booting.
+let pwLoad;
+const pw = () => (pwLoad ||= import('playwright-core').then((m) => m.chromium));
 
 export function findChrome() {
   if (process.env.SURF_CHROME) return process.env.SURF_CHROME;
   const env = process.env;
-  const candidates = process.platform === 'win32' ? [
+  const candidates = WIN ? [
     `${env.PROGRAMFILES}\\Google\\Chrome\\Application\\chrome.exe`,
     `${env['PROGRAMFILES(X86)']}\\Google\\Chrome\\Application\\chrome.exe`,
     `${env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`,
@@ -23,112 +44,425 @@ export function findChrome() {
   ] : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium'];
   const hit = candidates.find((p) => p && fs.existsSync(p));
   if (hit) return hit;
-  try { const p = chromium.executablePath(); if (fs.existsSync(p)) return p; } catch {}
+  try { const p = createRequire(import.meta.url)('playwright-core').chromium.executablePath(); if (fs.existsSync(p)) return p; } catch {}
   throw new Error('no Chrome or Chromium found. Install Chrome or set SURF_CHROME to the binary path.');
 }
 
+let versionCache;
 function chromeVersion(exe) {
+  if (versionCache !== undefined) return versionCache;
   // Windows chrome.exe prints nothing for --version; the version is a sibling folder name.
   try {
     const dir = fs.readdirSync(path.dirname(exe)).find((d) => /^\d+\.\d+\.\d+\.\d+$/.test(d));
-    if (dir) return dir;
+    if (dir) return (versionCache = dir);
   } catch {}
-  try { return execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 5000 }).match(/\d+\.\d+\.\d+\.\d+/)?.[0]; } catch {}
-  return null;
+  try { return (versionCache = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 5000 }).match(/\d+\.\d+\.\d+\.\d+/)?.[0] || null); } catch {}
+  return (versionCache = null);
 }
 
 function headlessUA(version) {
   const major = version.split('.')[0];
-  const os = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64'
+  const os = WIN ? 'Windows NT 10.0; Win64; x64'
     : process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64';
   return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
+
+// ---- process helpers -------------------------------------------------------
+
+const alive = (pid) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+async function waitExit(pid, ms) {
+  for (let t = Date.now(); alive(pid) && Date.now() - t < ms;) await sleep(20);
+  return !alive(pid);
+}
+
+function killTree(pid) {
+  try {
+    if (WIN) execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    else { try { process.kill(-pid, 'SIGKILL'); } catch { process.kill(pid, 'SIGKILL'); } }
+  } catch {}
+}
+
+// Every process whose command line names OUR profile. Slow on Windows (PowerShell), so only
+// used on the rare path where something holds the profile and we cannot talk to it.
+// Matching on the profile path is what keeps us off the user's own Chrome.
+function profileProcs() {
+  try {
+    if (WIN) {
+      const p = PROFILE.replace(/'/g, "''");
+      const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${p}') } | ForEach-Object { $_.ProcessId }`],
+      { encoding: 'utf8', timeout: 15000, windowsHide: true });
+      return out.split(/\s+/).filter(Boolean).map(Number);
+    }
+    const out = execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8', timeout: 5000 });
+    return out.split('\n').filter((l) => l.includes(`--user-data-dir=${PROFILE}`)).map((l) => Number(l.trim().split(/\s+/)[0]));
+  } catch { return []; }
+}
+
+// Chrome keeps the profile lock until the process is fully gone.
+function profileLocked() {
+  if (WIN) return fs.existsSync(LOCK_FILE);
+  try { return alive(Number(fs.readlinkSync(LOCK_FILE).split('-').pop())); } catch { return false; }
+}
+
+async function waitUnlocked(ms) {
+  for (let t = Date.now(); profileLocked() && Date.now() - t < ms;) await sleep(25);
+  return !profileLocked();
+}
+
+function readChromeState() { try { return JSON.parse(fs.readFileSync(CHROME_STATE, 'utf8')); } catch { return null; } }
+
+// After a kill Chrome would greet a headed window with "restore pages?". Say it exited cleanly.
+function markClean() {
+  const f = path.join(PROFILE, 'Default', 'Preferences');
+  try {
+    const s = fs.readFileSync(f, 'utf8');
+    const t = s.replace(/"exit_type":"Crashed"/g, '"exit_type":"Normal"').replace(/"exited_cleanly":false/g, '"exited_cleanly":true');
+    if (t !== s) fs.writeFileSync(f, t);
+  } catch {}
+}
+
+function readPort() {
+  try {
+    const [port, ws] = fs.readFileSync(PORT_FILE, 'utf8').split('\n');
+    if (port && ws) return { port: Number(port), ws: `ws://127.0.0.1:${port.trim()}${ws.trim()}` };
+  } catch {}
+  return null;
+}
+
+// Is anything listening? Refused connections answer in about a millisecond, so a stale
+// DevToolsActivePort does not cost us a 400ms Playwright import before we find out.
+const listening = (port) => new Promise((resolve) => {
+  const s = net.connect({ port, host: '127.0.0.1' });
+  s.setTimeout(1000, () => s.destroy());
+  s.once('connect', () => { s.destroy(); resolve(true); });
+  s.once('error', () => resolve(false));
+  s.once('close', () => resolve(false));
+});
+
+const restorable = (u) => /^(https?|file|ftp):/i.test(u);
 
 export class Session {
   constructor() {
     this.browser = null;
     this.context = null;
-    this.current = null;
+    this._cur = null;
     this.headed = false;
-    this.proc = null;
+    this.pid = null;
+    this.port = 0;
     this.launching = null;
+    this.startedAt = 0;   // when this Chrome came up
+    this.reattached = false;
+    this.tabs = [];       // last known tab URLs, survives Chrome dying
+    this.cur = 0;
+    this.hist = [];       // tab lists over time, so a window close can be rewound to before the tabs started closing
+    this.closeAt = 0;     // start of the latest burst of page-close events
+    this.lastClose = 0;
+    this.lost = false;    // Chrome vanished without us asking
+    this.closing = false;
+    this.notice = null;   // one-line "what just happened" for the next command's result
+    this.t = {};          // debounce timers
+    this.seen = new WeakSet();
   }
 
-  async launch(headed = this.headed, urls = []) {
+  // commands.js assigns s.current directly; the setter keeps the "which tab" bookmark fresh.
+  get current() { return this._cur; }
+  set current(p) { this._cur = p; this.#snap(); }
+
+  // Simple facts for `status`.
+  info() {
+    const up = !!this.browser?.isConnected();
+    return {
+      mode: up ? (this.headed ? 'visible' : 'headless') : 'stopped',
+      pid: up ? this.pid : null,
+      profile: PROFILE,
+      tabs: up ? this.pages().length : 0,
+      uptimeSec: up ? Math.round((Date.now() - this.startedAt) / 1000) : 0,
+      reattached: this.reattached,
+    };
+  }
+
+  // Connected and the process (if we know it) still exists.
+  alive() { return !!this.browser?.isConnected() && (!this.pid || alive(this.pid)); }
+
+  takeNotice() { const n = this.notice; this.notice = null; return n; }
+
+  // ---- tab bookmark --------------------------------------------------------
+
+  #later(key, ms, fn) {
+    clearTimeout(this.t[key]);
+    this.t[key] = setTimeout(fn, ms);
+    this.t[key].unref();
+  }
+
+  #snap() {
+    if (!this.context || this.closing) return;
+    const ps = this.context.pages();
+    if (!ps.length) return; // window closed: keep what we had, that is what we restore
+    this.tabs = ps.map((p) => p.url());
+    this.cur = Math.max(0, ps.indexOf(this._cur));
+    const key = JSON.stringify([this.tabs, this.cur]);
+    if (this.hist.at(-1)?.key !== key) { this.hist.push({ t: Date.now(), key, tabs: this.tabs, cur: this.cur }); if (this.hist.length > 30) this.hist.shift(); }
+    this.#later('persist', 500, () => this.#persist());
+  }
+
+  #persist() {
+    if (!this.pid) return;
+    try {
+      fs.writeFileSync(CHROME_STATE, JSON.stringify({ pid: this.pid, port: this.port, headed: this.headed, started: this.startedAt, tabs: this.tabs, cur: this.cur }));
+    } catch {}
+  }
+
+  #track(p) {
+    if (this.seen.has(p)) return;
+    this.seen.add(p);
+    p.on('framenavigated', (f) => { if (f === p.mainFrame()) this.#snap(); });
+    p.on('close', () => { // closing a window fires one per tab, so remember when the burst began
+      const now = Date.now();
+      if (now - this.lastClose > 1500) this.closeAt = now;
+      this.lastClose = now;
+      this.#later('snap', 350, () => this.#snap());
+    });
+  }
+
+  // ---- connecting ----------------------------------------------------------
+
+  async #connect(ws, headed, pid, port) {
+    const chromium = await pw();
+    const browser = await chromium.connectOverCDP(ws, { timeout: 15000 });
+    this.browser = browser;
+    this.context = browser.contexts()[0];
+    this.headed = headed;
+    this.pid = pid || null;
+    this.port = port;
+    this.closing = false;
+    browser.on('disconnected', () => this.#gone(browser));
+    await this.context.addInitScript(WEBDRIVER_OFF);
+    this.context.on('page', (p) => { this.#track(p); this._cur = p; this.#snap(); });
+    for (const p of this.context.pages()) this.#track(p);
+    const pages = this.context.pages();
+    this._cur = pages[pages.length - 1] || await this.context.newPage();
+    await this.#reapplyFast();
+  }
+
+  // The tab list as it was before the latest burst of tab closes (what a person had open when they shut the window).
+  #rewind() {
+    let pick;
+    for (const h of this.hist) if (h.t < this.closeAt) pick = h;
+    if (pick) { this.tabs = pick.tabs; this.cur = pick.cur; }
+  }
+
+  // Chrome went away. Unexpected unless we are in close().
+  #gone(browser) {
+    if (this.browser !== browser) return;
+    clearTimeout(this.t.snap); clearTimeout(this.t.persist); // page-close events of a dying window must not wipe the tab list
+    if (!this.closing) {
+      if (Date.now() - this.lastClose < 2000) this.#rewind(); // window closed by hand, not a crash
+      this.lost = true;
+      console.log(`[${new Date().toISOString()}] chrome disconnected (crash or window closed), last tabs: ${this.tabs.length}`);
+    }
+    this.browser = this.context = this._cur = null;
+    this.headed = false; // closing the visible window hands control back to headless
+  }
+
+  // Fast mode (src/fast.js) lives on the context, which dies with Chrome. A missing module is fine.
+  async #reapplyFast() {
+    try { await (await import('./fast.js')).reapplyFastMode?.(this.context); } catch {}
+  }
+
+  // Make the page area exactly 1280x800 whatever the OS draws around it.
+  async #fitViewport() {
+    try {
+      const page = this.context.pages()[0];
+      const [iw, ih] = await page.evaluate(() => [innerWidth, innerHeight]);
+      if (iw === VIEW.w && ih === VIEW.h) return;
+      const cdp = await this.context.newCDPSession(page);
+      const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget');
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { width: bounds.width + VIEW.w - iw, height: bounds.height + VIEW.h - ih } });
+      await cdp.detach();
+    } catch {}
+  }
+
+  async #restore(urls, cur) {
+    const list = urls.filter(restorable);
+    if (!list.length) return;
+    const idx = Math.min(cur, list.length - 1);
+    const pages = [this.context.pages()[0]];
+    while (pages.length < list.length) pages.push(await this.context.newPage());
+    await Promise.all(pages.map((p, i) => p.goto(list[i], { waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {})));
+    this._cur = pages[idx];
+    if (this.headed) await this._cur.bringToFront().catch(() => {});
+    this.#snap();
+  }
+
+  async launch(headed = false, urls = [], cur = 0) {
     const exe = findChrome();
     fs.mkdirSync(PROFILE, { recursive: true });
-    const portFile = path.join(PROFILE, 'DevToolsActivePort');
-    try { fs.unlinkSync(portFile); } catch {}
+    try { fs.unlinkSync(PORT_FILE); } catch {}
+    markClean();
+    this.hist = []; this.closeAt = this.lastClose = 0;
     const args = [
       `--user-data-dir=${PROFILE}`,
       '--remote-debugging-port=0',
       '--no-first-run',
       '--no-default-browser-check',
-      '--disable-blink-features=AutomationControlled',
-      '--window-size=1280,900',
+      '--hide-crash-restore-bubble',
+      '--disable-background-mode', // closing the last window must exit Chrome, not leave it hidden in the tray
     ];
     if (!headed) {
-      args.push('--headless=new', '--hide-scrollbars', '--mute-audio');
+      args.push('--headless=new', '--hide-scrollbars', '--mute-audio',
+        `--window-size=${VIEW.w + FRAME[0]},${VIEW.h + FRAME[1]}`,
+        '--screen-info={1920x1080}'); // headless reports an 800x600 monitor otherwise
       const v = chromeVersion(exe);
       if (v) args.push(`--user-agent=${headlessUA(v)}`);
     }
-    args.push(...(urls.length ? urls : ['about:blank']));
-    this.proc = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: !headed });
-    this.proc.unref();
+    args.push('about:blank'); // tabs are restored after attach so the webdriver patch is in place before they load
+    const T = [performance.now()];
+    const mark = (n) => { if (process.env.SURF_DEBUG) T.push(n + ' ' + Math.round(performance.now() - T[0])); };
+    const proc = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: !headed });
+    let spawnErr, exited = false;
+    proc.on('error', (e) => { spawnErr = e; });
+    proc.on('exit', () => { exited = true; });
+    proc.unref();
 
-    let port;
-    for (let i = 0; i < 300 && !port; i++) {
-      await sleep(50);
-      try { port = fs.readFileSync(portFile, 'utf8').split('\n')[0].trim(); } catch {}
+    // Chrome boots (~300ms) while Playwright loads (~400ms): wait for both together.
+    const [, found] = await Promise.all([pw().then((c) => { mark('pw'); return c; }), (async () => {
+      for (let i = 0; i < 2000; i++) {
+        const f = readPort();
+        if (f) { mark('port'); return f; }
+        if (spawnErr) throw spawnErr;
+        if (exited) throw new Error('Chrome exited before opening a debugging port. Is another Chrome using this profile? Try "surf stop".');
+        await sleep(10);
+      }
+      throw new Error('Chrome did not open a debugging port within 20s.');
+    })()]);
+
+    this.startedAt = Date.now();
+    this.reattached = false;
+    try { await this.#connect(found.ws, headed, proc.pid, found.port); } catch (e) { killTree(proc.pid); throw e; }
+    mark('connect');
+    this.#persist();
+    if (!headed) await this.#fitViewport();
+    mark('fit');
+    await this.#restore(urls, cur);
+    mark('restore');
+    if (process.env.SURF_DEBUG) console.log('launch', T.slice(1).join(' | '));
+  }
+
+  // Daemon restarted and Chrome survived: take it over instead of fighting for the profile lock.
+  async #attach() {
+    const found = readPort();
+    if (!found || !await listening(found.port)) return false;
+    const st = readChromeState();
+    const ours = st?.port === found.port;
+    try { await this.#connect(found.ws, ours && !!st.headed, ours && alive(st.pid) ? st.pid : null, found.port); } catch { return false; }
+    this.startedAt = (ours && st.started) || Date.now();
+    this.reattached = true;
+    if (this.headed && !this.context.pages().length) { // windowless leftover of a closed visible window
+      await this.close();
+      return false;
     }
-    if (!port) throw new Error('Chrome did not open a debugging port within 15s. Is another Chrome using this profile? Try "surf stop".');
+    console.log(`[${new Date().toISOString()}] reattached to Chrome pid ${this.pid ?? '?'} (${this.headed ? 'visible' : 'headless'}), ${this.context.pages().length} tab(s)`);
+    return true;
+  }
 
-    this.browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
-    this.headed = headed;
-    this.context = this.browser.contexts()[0];
-    this.context.on('page', (p) => { this.current = p; });
-    this.browser.on('disconnected', () => {
-      this.browser = this.context = this.current = null;
-      this.headed = false; // closing the visible window hands control back to headless
-    });
-    const pages = this.context.pages();
-    this.current = pages[pages.length - 1] || await this.context.newPage();
+  // Something holds the profile and we could not talk to it: wedged or half dead. Kill only our profile's Chrome.
+  async #freeProfile(force = false) {
+    if (!force) {
+      if (!profileLocked()) return;
+      if (await waitUnlocked(300)) return; // a Chrome that was just exiting
+    }
+    const pids = profileProcs();
+    console.log(`[${new Date().toISOString()}] profile locked by unreachable Chrome, killing pids ${pids.join(',') || '(none found)'}`);
+    for (const pid of pids) killTree(pid);
+    for (const pid of pids) await waitExit(pid, 5000);
+    if (!await waitUnlocked(5000)) { try { fs.unlinkSync(LOCK_FILE); } catch {} }
+    if (profileLocked()) throw new Error(`profile ${PROFILE} is locked by a process surf cannot stop. Close that Chrome and retry.`);
+  }
+
+  async #start() {
+    const lost = this.lost;
+    this.lost = false;
+    if (await this.#attach()) { if (lost) this.notice = 'Chrome connection was lost and re-established.'; return; }
+    await this.#freeProfile();
+    // Restore point: in-memory tabs if this daemon saw Chrome die, else the file left by a daemon+Chrome that died together.
+    let { tabs, cur } = this;
+    if (!tabs.length) {
+      const st = readChromeState();
+      if (st?.tabs?.length && !alive(st.pid)) { tabs = st.tabs; cur = st.cur || 0; }
+    }
+    try { await this.launch(false, tabs, cur); } catch (e) {
+      // Orphaned Chrome still on the profile (a previous session's stop, a handoff exit): kill it and try once more.
+      if (!/exited before|within 20s/.test(e.message)) throw e;
+      await this.#freeProfile(true);
+      await this.launch(false, tabs, cur);
+    }
+    const n = tabs.filter(restorable).length;
+    if (lost) this.notice = `Chrome had closed. Relaunched headless${n ? ` and restored ${n} tab${n > 1 ? 's' : ''}` : ''}.`;
+    if (lost || n) console.log(`[${new Date().toISOString()}] relaunched headless, restored ${n} tab(s)`);
   }
 
   async ensure() {
-    if (this.browser?.isConnected()) return;
-    if (!this.launching) this.launching = this.launch().finally(() => { this.launching = null; });
+    // The socket can lag a few ms behind a dead process; the pid check is free and catches it.
+    if (this.browser && this.pid && !alive(this.pid)) this.#gone(this.browser);
+    if (this.browser?.isConnected()) {
+      if (!this.headed || this.context.pages().length) return;
+      // Person closed the visible window but Chrome lingered: go back to headless with the tabs they had.
+      this.#rewind();
+      if (!this.launching) this.launching = this.#swap(false).finally(() => { this.launching = null; });
+    } else if (!this.launching) this.launching = this.#start().finally(() => { this.launching = null; });
     await this.launching;
   }
 
   async page() {
     await this.ensure();
-    if (!this.current || this.current.isClosed()) {
+    if (!this._cur || this._cur.isClosed()) {
       const pages = this.context.pages();
-      this.current = pages[pages.length - 1] || await this.context.newPage();
+      this._cur = pages[pages.length - 1] || await this.context.newPage();
     }
-    return this.current;
+    return this._cur;
   }
 
   pages() { return this.context ? this.context.pages() : []; }
 
+  // Ask Chrome to quit, then wait for the process (not a fixed sleep), then for the profile lock to drop.
   async close() {
-    if (!this.browser) return;
     const b = this.browser;
-    try {
-      const cdp = await b.newBrowserCDPSession();
-      await cdp.send('Browser.close');
-    } catch {}
-    for (let i = 0; i < 100 && b.isConnected(); i++) await sleep(50);
-    this.browser = this.context = this.current = null;
-    // Chrome holds a lock on the profile until the process is fully gone.
-    for (let i = 0; i < 100 && fs.existsSync(path.join(PROFILE, 'lockfile')); i++) await sleep(50);
+    const pid = this.pid;
+    this.closing = true;
+    clearTimeout(this.t.snap); clearTimeout(this.t.persist);
+    if (b) {
+      try {
+        const cdp = await b.newBrowserCDPSession();
+        await Promise.race([cdp.send('Browser.close'), sleep(3000)]);
+      } catch {}
+      for (let i = 0; i < 100 && b.isConnected(); i++) await sleep(20);
+    }
+    if (pid && !await waitExit(pid, 4000)) { killTree(pid); await waitExit(pid, 3000); }
+    // Renderer and GPU children inherit the lock handle and can take seconds to die on a busy box; only sweep if they hang.
+    if (!await waitUnlocked(8000)) await this.#freeProfile();
+    this.browser = this.context = this._cur = null;
+    this.headed = false;
+    this.pid = null;
+    this.closing = false;
+    this.lost = false;
+    try { fs.unlinkSync(CHROME_STATE); } catch {}
+    try { fs.unlinkSync(PORT_FILE); } catch {}
   }
 
   // Swap headless <-> headed on the same profile, keeping open tabs.
-  async relaunch(headed) {
-    const urls = this.pages().map((p) => p.url()).filter((u) => u && u !== 'about:blank');
+  async #swap(headed) {
+    const ps = this.pages();
+    if (ps.length) { this.tabs = ps.map((p) => p.url()); this.cur = Math.max(0, ps.indexOf(this._cur)); }
+    const { tabs, cur } = this;
     await this.close();
-    await this.launch(headed, urls);
+    await this.launch(headed, tabs, cur);
+  }
+
+  async relaunch(headed) {
+    if (this.launching) await this.launching.catch(() => {});
+    this.launching = this.#swap(headed).finally(() => { this.launching = null; });
+    await this.launching;
   }
 }

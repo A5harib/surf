@@ -104,7 +104,6 @@ export async function ensureDaemon(paths) {
   let st = readState(paths);
   if (st && await healthy(st)) return st;
   fs.mkdirSync(paths.home, { recursive: true });
-  try { fs.unlinkSync(paths.state); } catch {}
   const log = fs.openSync(paths.log, 'a');
   const child = spawn(process.execPath, [DAEMON], {
     detached: true, stdio: ['ignore', log, log], windowsHide: true, env: daemonEnv(paths),
