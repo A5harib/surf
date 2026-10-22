@@ -40,7 +40,12 @@ if (WIN) {
   // surf.cmd covers machines without the native client (cmd and PowerShell pick .exe first).
   const repoBin = path.join(ROOT, 'bin');
   fs.writeFileSync(path.join(repoBin, 'surf.cmd'), '@node "%~dp0surf.js" %*\r\n');
-  for (const old of ['surf.exe', 'surf.cmd']) { try { fs.rmSync(path.join(binDir, old)); } catch {} } // copies from older installs
+  // Terminals and editors keep the PATH they started with, so a new PATH entry only shows up
+  // after a restart. ~/.local/bin is often on PATH already: a copy there works right away,
+  // and scripts/build-client.sh keeps it current.
+  const onPathNow = (process.env.PATH || '').split(path.delimiter).some((p) => p && path.resolve(p).toLowerCase() === binDir.toLowerCase());
+  if (haveExe && onPathNow) { fs.copyFileSync(exe, path.join(binDir, 'surf.exe')); console.log(`copied surf.exe to ${binDir} (already on PATH, works in open terminals)`); }
+  try { fs.rmSync(path.join(binDir, 'surf.cmd')); } catch {}
   const ps = (script) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
   // Not setx: it truncates at 1024 chars and folds the system PATH into the user one.
   const userPath = ps("[Environment]::GetEnvironmentVariable('Path','User')").stdout.trim();
