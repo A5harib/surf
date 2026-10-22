@@ -8,6 +8,7 @@ import path from 'node:path';
 import * as snap from './snapshot.js';
 import * as fast from './fastact.js';
 import * as sites from './sites.js';
+import * as fedcm from './fedcm.js';
 import { SHOTS, HOME, PROFILE } from './paths.js';
 
 // Sibling modules are optional: a missing or broken one must not stop the daemon booting.
@@ -356,7 +357,7 @@ async function act(s, f, fn) {
   if ((f.snap || f.diff) && status.startsWith('ok') && !page.isClosed()) await race(page.evaluate(LATE, [450, 120, 1500]), 2200);
 
   const head = [status, ...await eventLines(takeEvents(t0), s)].join('\n');
-  const hint = await hintFor(page);
+  const hint = await hintFor(page, s);
   if (!(f.snap || f.diff)) return hint ? `${head}\n${hint}` : head;
   return (head === 'ok' ? '' : head + '\n') + await snapOf(page, f) + (hint ? `\n${hint}` : '');
 }
@@ -667,13 +668,16 @@ const BLOCKERS = () => {
     const r = e.getBoundingClientRect();
     return r.width >= 20 && r.height >= 20;
   };
-  const KIND = [[/recaptcha/i, 'recaptcha'], [/hcaptcha/i, 'hcaptcha'], [/challenges\.cloudflare\.com|turnstile|cloudflare security challenge/i, 'turnstile'],
+  // hcaptcha before recaptcha: an hCaptcha src carries recaptchacompat=off.
+  const KIND = [[/hcaptcha/i, 'hcaptcha'], [/recaptcha/i, 'recaptcha'], [/challenges\.cloudflare\.com|turnstile|cloudflare security challenge/i, 'turnstile'],
     [/arkoselabs|funcaptcha|arkose/i, 'arkose'], [/geetest/i, 'geetest'], [/captcha-delivery|datadome/i, 'datadome']];
   const kindOf = (s) => (KIND.find(([re]) => re.test(s)) || [])[1];
   for (const fr of document.querySelectorAll('iframe')) {
     const src = fr.getAttribute('src') || '';
     const k = kindOf(src) || kindOf(fr.title || '') || (fr.hasAttribute('data-hcaptcha-widget-id') ? 'hcaptcha' : '');
-    if (!k || /size=invisible/.test(src) || fr.closest('.grecaptcha-badge') || !shown(fr)) continue;
+    // An invisible widget that escalates to an image challenge keeps size=invisible in its src (claude.ai login), so only small ones are skipped.
+    const fr2 = fr.getBoundingClientRect(), big = fr2.width >= 200 && fr2.height >= 200;
+    if (!k || (/size=invisible/.test(src) && !big) || fr.closest('.grecaptcha-badge') || !shown(fr)) continue;
     return { kind: 'captcha', detail: k, key: `captcha ${k}` };
   }
   for (const [sel, k] of [['.g-recaptcha:not([data-size=invisible])', 'recaptcha'], ['.h-captcha:not([data-size=invisible])', 'hcaptcha'], ['.cf-turnstile', 'turnstile'], ['#px-captcha', 'perimeterx'], ['.geetest_holder', 'geetest'], ['#FunCaptcha, [id^=arkose]', 'arkose']]) {
@@ -718,7 +722,13 @@ const HINT = {
 };
 const LAST_HINT = new WeakMap(); // page -> key of the blocker last reported, so a wall is announced once, not on every click
 
-async function hintFor(page) {
+// Wall hint plus any FedCM sign-in dialog nobody has been told about (src/fedcm.js).
+async function hintFor(page, s) {
+  const fed = s ? await fedcm.lines([page, ...s.pages()].filter((p) => p && !p.isClosed())) : [];
+  return [...fed, await wallHint(page)].filter(Boolean).join('\n');
+}
+
+async function wallHint(page) {
   if (!page || page.isClosed()) return '';
   let r = await race(page.evaluate(BLOCKERS), 300);
   for (let i = 0; i < 6 && r?.waiting && r.kind !== 'captcha' && !page.isClosed(); i++) { // widget still loading
@@ -1002,14 +1012,14 @@ export const commands = {
     await usable(page, pst(page));
     const extra = await eventLines(takeEvents(t0), s);
     const body = f.snap || f.diff ? await snapOf(page, f) : await brief(page);
-    return [body, ...extra, await hintFor(page)].filter(Boolean).join('\n');
+    return [body, ...extra, await hintFor(page, s)].filter(Boolean).join('\n');
   },
 
   async snap(s, [sel], f) {
     const page = await s.page();
     await fast.quiet(page); // one evaluate; returns at once unless the DOM changed in the last 40ms
     const out = await snap.snapshot(page, { ...f, selector: sel });
-    const notes = popupLines(s), hint = await hintFor(page);
+    const notes = popupLines(s), hint = await hintFor(page, s);
     return typeof out === 'string' && (notes.length || hint) ? [...notes, out, hint].filter(Boolean).join('\n') : out;
   },
 
@@ -1341,6 +1351,17 @@ export const commands = {
   },
   async url(s) { return (await s.page()).url(); },
   async title(s) { return (await s.page()).title(); },
+
+  // fedcm [n|dismiss|continue]: answer Chrome's FedCM sign-in dialog ("Sign in with Google" account chooser).
+  async fedcm(s, [arg], f) {
+    const page = await fedcm.find([s.current, ...s.pages()].filter((p) => p && !p.isClosed()));
+    if (!arg) return page ? fedcm.describe(fedcm.dialogOf(page)) : 'no FedCM dialog open';
+    if (!page) throw new Error('no FedCM dialog open. It shows up after open or an action as a "fedcm:" line.');
+    s.current = page;
+    let said;
+    const out = await act(s, f, async () => { said = await fedcm.answer(page, String(arg)); });
+    return out === 'ok' ? said : `${said}\n${out}`;
+  },
 
   // dialog accept|dismiss [text]: answer for the next confirm or prompt. Default is accept.
   async dialog(s, [action, ...text], f) {

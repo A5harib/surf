@@ -27,6 +27,7 @@ ACT (each prints ok, navigated -> url, opened new tab N -> url, plus any dialog 
   surf wait <ms|target> | --text "..." | --url "**/x" | --load [networkidle]
   surf wait --gone <target> | --idle                   until it disappears / network is quiet
   surf dialog accept|dismiss [text] [--keep]           answer the next confirm or prompt
+  surf fedcm [n|dismiss|continue]  answer a browser "Sign in with Google" (FedCM) account chooser
   surf eval <js>                   expression or statements ("return x"), prints JSON
 
 Action flags: --snap (snapshot after), --diff (only what changed), --timeout ms (default 5000).
@@ -64,6 +65,11 @@ SIGN-IN WALLS AND HANDOFF
     hint: CAPTCHA detected (recaptcha) | bot check detected | login page | sign-up form
           | a verification code is requested
   Each hint shows once per wall, not on every click.
+  FedCM account choosers (Google One Tap, some "Continue with Google" buttons) have no window in
+  headless Chrome, so surf prints them after open and actions:
+    fedcm: Use example.com with google.com? accounts: [1] Ana Lima <ana@gmail.com>
+  "surf fedcm 1" picks account 1, "surf fedcm dismiss" closes it, "surf fedcm" shows it again.
+  Picking an account signs the user in to that site, so ask them if it was not part of the task.
   OAuth popups ("Sign in with Google") become the current tab. When the popup closes you get
     popup closed, back to tab 1 -> https://app.example/dashboard
 

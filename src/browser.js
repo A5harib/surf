@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
 import { PROFILE, CHROME_STATE } from './paths.js';
+import * as fedcm from './fedcm.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIN = process.platform === 'win32';
@@ -366,6 +367,7 @@ export class Session {
     if (this.seen.has(p)) return;
     this.seen.add(p);
     if (!this.headed && this.ua) this.context.newCDPSession(p).then((c) => c.send('Emulation.setUserAgentOverride', this.ua)).catch(() => {});
+    fedcm.hook(this.context, p).catch(() => {}); // FedCM sign-in dialogs: reported, answered with surf fedcm
     p.on('framenavigated', (f) => { if (f === p.mainFrame()) this.#snap(); });
     p.on('close', () => { // closing a window fires one per tab, so remember when the burst began
       const now = Date.now();

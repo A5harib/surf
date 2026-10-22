@@ -94,6 +94,7 @@ try {
     has(await openAt('/hcaptcha.html'), 'CAPTCHA detected (hcaptcha)');
     has(await openAt('/turnstile.html'), 'CAPTCHA detected (turnstile)');
   });
+  await test('invisible hcaptcha escalated to a visible challenge -> hcaptcha hint', async () => has(await openAt('/hcaptcha-escalated.html'), 'CAPTCHA detected (hcaptcha)'));
   await test('cloudflare interstitial -> bot check hint', async () => has(await openAt('/cloudflare.html'), 'bot check detected (cloudflare)'));
   await test('one-time code field', async () => has(await openAt('/otp.html'), 'verification code'));
   await test('one password field -> login page hint', async () => has(await openAt('/login.html'), 'hint: login page'));

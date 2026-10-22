@@ -63,6 +63,7 @@ Use `--profile <name>` on a command to pick one (e.g. a second account). Do not 
     surf upload <target> <file>   surf drag <from> <to>   surf scroll [down|up|bottom|@ref] [px]
     surf wait <ms|target> | --text s | --url glob | --gone target | --idle
     surf eval <js>   surf console   surf network   surf cookies
+    surf fedcm [n|dismiss]   answer a "fedcm:" sign-in account chooser (Google One Tap)
     surf back | forward | reload | url | tabs | tab <n> | tab new [url] | tab close [n]
     surf show | hide | handoff [msg] | status      surf profile [list|new|use]
     surf batch "cmd ;; cmd"
