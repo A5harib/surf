@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 type Res<T> = Result<T, String>;
 type Flags = Map<String, Value>;
 
-// Must stay in sync with VALUE_FLAGS in bin/surf.js.
+// Must stay in sync with VALUE_FLAGS in src/client.js (which bin/surf.js uses).
 const VALUE_FLAGS: &[&str] = &[
     "session", "out", "timeout", "wait", "frame", "button", "max", "delay", "type", "quality", "url", "text", "el",
+    "gone", "load", "filter", "scale", "max-height",
 ];
 
 // Used when help.txt is not next to daemon.js (e.g. the exe was copied elsewhere).
@@ -38,7 +39,7 @@ fn parse(argv: &[String]) -> (Vec<String>, Flags) {
         if a.starts_with("--") && a.len() > 2 {
             if let Some(eq) = a.find('=') {
                 flags.insert(a[2..eq].to_string(), Value::String(a[eq + 1..].to_string()));
-            } else if VALUE_FLAGS.contains(&&a[2..]) && i + 1 < argv.len() {
+            } else if VALUE_FLAGS.contains(&&a[2..]) && i + 1 < argv.len() && !argv[i + 1].starts_with("--") {
                 i += 1;
                 flags.insert(a[2..].to_string(), Value::String(argv[i].clone()));
             } else {
@@ -182,7 +183,11 @@ fn resolve_home(session: Option<&Value>) -> Res<PathBuf> {
         Some(_) => return Err("The \"path\" argument must be of type string. Received type boolean (true)".into()),
     };
     Ok(match session {
-        Some(s) if !s.is_empty() && s != "default" => base.join("sessions").join(s),
+        Some(s) if !s.is_empty() && s != "default" => {
+            let joined = base.join("sessions").join(s);
+            // path.join normalizes separators on Windows; mirror it so printed paths match.
+            if cfg!(windows) { clean(PathBuf::from(joined.to_string_lossy().replace('/', "\\"))) } else { clean(joined) }
+        }
         _ => base,
     })
 }
@@ -304,7 +309,7 @@ fn dechunk(mut body: &[u8]) -> Vec<u8> {
 fn healthy(ep: &Endpoint) -> bool {
     let Ok(s) = connect(ep) else { return false };
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    matches!(exchange(s, ep, "GET", "/health", None), Ok((200..=299, _)))
+    matches!(exchange(s, ep, "GET", "/health", None), Ok((200, _)))
 }
 
 // ---------- daemon lifecycle ----------
@@ -387,7 +392,7 @@ fn send(home: &Path, state: &Path, cmds: &[Value]) -> Res<Value> {
             reply = Some(post(&ep, s)?).filter(|(status, _)| *status != 403);
         }
     }
-    let (_, bytes) = match reply {
+    let (status, bytes) = match reply {
         Some(r) => r,
         None => {
             let ep = ensure_daemon(home, state)?;
@@ -395,10 +400,12 @@ fn send(home: &Path, state: &Path, cmds: &[Value]) -> Res<Value> {
             post(&ep, s)?
         }
     };
-    if bytes.is_empty() {
-        return Err("Unexpected end of JSON input".into());
+    if status != 200 {
+        return Err(format!("daemon refused the request (HTTP {status})"));
     }
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    let malformed = || "daemon sent a malformed reply, see daemon.log".to_string();
+    let reply: Value = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+    reply["results"].is_array().then_some(reply).ok_or_else(malformed)
 }
 
 // ---------- output ----------
@@ -412,20 +419,41 @@ fn write_err(text: &str) {
     let _ = io::stderr().lock().write_all(text.as_bytes());
 }
 
-/// Returns true when every command succeeded.
-fn print(results: &[Value], json_mode: bool) -> bool {
+/// `[cmd]` or `[cmd arg0]`, with arg0 cut to 39 UTF-16 units plus an ellipsis past 40 (as in bin/surf.js).
+fn label(cmd: &Value) -> String {
+    let name = cmd["cmd"].as_str().unwrap_or("");
+    let Some(arg) = cmd["args"][0].as_str() else { return format!("[{name}]") };
+    let units: Vec<u16> = arg.encode_utf16().collect();
+    let arg = if units.len() > 40 { format!("{}\u{2026}", String::from_utf16_lossy(&units[..39])) } else { arg.to_string() };
+    format!("[{name} {arg}]")
+}
+
+/// Returns true when every command succeeded. With several commands (batch) each line is labelled.
+fn print(results: &[Value], json_mode: bool, cmds: &[Value]) -> bool {
     let all_ok = results.iter().all(|r| r["ok"] == Value::Bool(true));
     if json_mode {
         let text = if results.len() == 1 { results[0].to_string() } else { Value::Array(results.to_vec()).to_string() };
         write_out(format!("{text}\n").as_bytes());
         return all_ok;
     }
-    for r in results {
+    let many = cmds.len() > 1;
+    for (i, r) in results.iter().enumerate() {
+        let tag = if many { cmds.get(i).map(label).unwrap_or_default() } else { String::new() };
+        if let Some(Value::String(n)) = r.get("notice").filter(|n| n.as_str() != Some("")) {
+            write_err(&format!("note: {n}\n"));
+        }
         if r["ok"] == Value::Bool(true) {
-            match r.get("out") {
-                Some(Value::String(s)) if !s.is_empty() => write_out(format!("{s}\n").as_bytes()),
-                Some(Value::String(_)) | None => {}
-                Some(v) => write_out(format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default()).as_bytes()),
+            let out = match r.get("out") {
+                Some(Value::String(s)) => s.clone(),
+                None => String::new(),
+                Some(v) => serde_json::to_string_pretty(v).unwrap_or_default(),
+            };
+            if many {
+                let sep = if out.contains('\n') { "\n" } else { " " };
+                let line = if out.is_empty() { format!("{tag}\n") } else { format!("{tag}{sep}{out}\n") };
+                write_out(line.as_bytes());
+            } else if !out.is_empty() {
+                write_out(format!("{out}\n").as_bytes());
             }
         } else {
             let msg = match r.get("error") {
@@ -433,7 +461,8 @@ fn print(results: &[Value], json_mode: bool) -> bool {
                 Some(v) => v.to_string(),
                 None => "undefined".into(),
             };
-            write_err(&format!("error: {msg}\n"));
+            let tag = if many { format!("{tag} ") } else { String::new() };
+            write_err(&format!("error: {tag}{msg}\n"));
         }
     }
     all_ok
@@ -487,6 +516,14 @@ fn run() -> Res<i32> {
         return Ok(0);
     }
 
+    // status must not boot a browser just to report that none is running.
+    if cmd == "status" && !read_state(&state).as_ref().and_then(endpoint).is_some_and(|ep| healthy(&ep)) {
+        write_out(format!("browser: not running
+home: {}
+", home.display()).as_bytes());
+        return Ok(0);
+    }
+
     let cmds = if cmd == "batch" {
         let text = if args.is_empty() {
             let mut raw = Vec::new();
@@ -508,9 +545,9 @@ fn run() -> Res<i32> {
 
     let reply = send(&home, &state, &cmds)?;
     let Some(results) = reply["results"].as_array() else {
-        return Err("daemon sent an unexpected reply".into());
+        return Err("daemon sent a malformed reply, see daemon.log".into());
     };
-    Ok(if print(results, truthy(flags.get("json"))) { 0 } else { 1 })
+    Ok(if print(results, truthy(flags.get("json")), &cmds) { 0 } else { 1 })
 }
 
 fn main() {

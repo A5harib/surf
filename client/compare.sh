@@ -9,6 +9,9 @@ RUST_CLI="bin/surf.exe"
 OUT="$(mktemp -d)"
 pass=0; fail=0
 
+# Daemon shutdown takes a few seconds (closing Chrome). Wait for its state file to vanish.
+settle() { local f="$SURF_HOME/${1:+sessions/$1/}daemon.json" i; for i in $(seq 1 100); do [ -f "$f" ] || break; sleep 0.2; done; sleep 1; }
+
 # Strip the only non-deterministic field.
 norm() { sed -E 's/"ms":[0-9]+/"ms":N/g' "$1" > "$1.n"; }
 
@@ -52,13 +55,21 @@ case_ "eval object"         "$OPEN >/dev/null; \$S eval \"({b:1,a:[1,2.5,{}],c:n
 case_ "eval unicode"        "$OPEN >/dev/null; \$S eval \"document.body.innerText\""
 case_ "unknown command"     "\$S bogus"
 case_ "flags =, --"         "$OPEN >/dev/null; \$S url --timeout=5000 -- --weird"
+case_ "batch labels"        "\$S batch 'open example.com ;; snap ;; eval \"document.title\" ;; eval \"\\\"a very long argument that goes past forty characters easily\\\"\" ;; eval \"({a:1})\"'"
+case_ "batch labels error"  "\$S batch 'open example.com ;; bogus thing ;; url'"
+case_ "batch single"        "\$S batch 'url'"
+case_ "value flag then flag" "$OPEN >/dev/null; \$S wait --load --timeout 5; \$S wait --load --timeout 5 --json"
+case_ "negative positional" "$OPEN >/dev/null; \$S scroll down -500; \$S scroll down -500 --json"
+case_ "value flag at end"   "$OPEN >/dev/null; \$S snap --filter; \$S snap --filter --json"
 case_ "help"                "\$S help"
 case_ "no args"             "\$S"
 case_ "--help"              "\$S open --help"
-case_ "session flag"        "\$S --session other open example.com; \$S --session other url; \$S --session other stop; sleep 2; \$S --session other stop"
-case_ "session env"         "SURF_SESSION=envs \$S open example.com; SURF_SESSION=envs \$S stop; sleep 2; SURF_SESSION=envs \$S stop"
+case_ "session flag"        "\$S --session other open example.com; \$S --session other url; \$S --session other stop; settle other; \$S --session other stop; settle other"
+case_ "session env"         "SURF_SESSION=envs \$S open example.com; SURF_SESSION=envs \$S stop; settle envs; SURF_SESSION=envs \$S stop; settle envs"
 case_ "session bare flag"   "\$S url --session"
-case_ "stop twice"          "\$S stop; sleep 2; \$S stop" "\$S url"
+case_ "status stopped"      "\$S status; \$S --session nosuch status" "\$S stop; true; settle"
+case_ "status running"      "$OPEN >/dev/null; \$S status"
+case_ "stop twice"          "\$S stop; settle; \$S stop; settle" "\$S url"
 if [ ! -f src/agents.js ]; then case_ "missing agents.js" "\$S do hi; \$S setup"; fi
 if [ ! -f src/mcp.js ]; then case_ "missing mcp.js" "\$S mcp"; fi
 
