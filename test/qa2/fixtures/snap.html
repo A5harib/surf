@@ -1,0 +1,42 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Snap fixes</title>
+<style>
+  .parked { position: absolute; left: -10000px; top: 0; width: 900px; }
+  .shifted { position: absolute; transform: translateY(-5000px); }
+  .collapsed { height: 0; overflow: hidden; }
+  .ghost { opacity: 0; }
+  .fancy input { opacity: 0; position: absolute; }
+  .upload input[type=file] { display: none; }
+</style></head>
+<body>
+<main>
+  <h1>Inbox view</h1>
+  <div id="count">1-50 of 600</div>
+  <button>Live button</button>
+
+  <div class="parked"><div>1-20 of 593</div><button>Stale parked button</button></div>
+  <div class="shifted"><button>Stale shifted button</button></div>
+  <div class="collapsed"><p>Old collapsed row</p><button>Stale collapsed button</button></div>
+  <div class="ghost"><div><button>Ghost container button</button></div></div>
+  <label class="fancy"><input type="checkbox" id="agree"><span>I agree</span></label>
+
+  <h2>Register</h2>
+  <table>
+    <tr><td>First Name:</td><td><input name="customer.firstName"></td></tr>
+    <tr><td>Last Name:</td><td><input name="customer.lastName"></td></tr>
+  </table>
+  <p>Zip code <input name="zip_code"></p>
+  <p><label for="cv">Resume</label> <input id="cv" type="file" accept=".pdf"></p>
+  <p class="upload"><label for="photo" class="btn">Upload photo</label><input id="photo" type="file"></p>
+
+  <h2>Editor</h2>
+  <div contenteditable="true" aria-label="Message body">Hello from the editor</div>
+
+  <h2>Products</h2>
+  <div class="card">
+    <a href="/item/42"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40" alt="Blue backpack"></a>
+    <a href="/item/42">Blue backpack</a>
+  </div>
+  <p><a href="https://news.ycombinator.com"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="18" height="18" style="border:1px solid white"></a> <a href="/news">Hacker News</a></p>
+</main>
+</body></html>

@@ -1,0 +1,9 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Hung image</title></head>
+<body>
+<h1>Hung image page</h1>
+<img src="/hang?img" width="10" height="10" alt="never">
+<script>
+  if (location.hash === '#poll') setInterval(() => fetch('/hang?poll=' + Date.now()).catch(() => {}), 300);
+</script>
+</body></html>

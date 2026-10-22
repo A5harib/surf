@@ -1,0 +1,10 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>App</title></head>
+<body>
+<div id="app">Loading...</div>
+<script>
+  setTimeout(() => fetch('/api/slow').then((r) => r.json()).then((j) => {
+    document.getElementById('app').innerHTML = '<h1>App ready</h1><p>' + j.text + '</p>';
+  }), 1200);
+</script>
+</body></html>

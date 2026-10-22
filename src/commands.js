@@ -34,6 +34,9 @@ const until = async (cond, ms) => {
 const timeout = (f) => (f.timeout ? Number(f.timeout) : 5000);
 const sec = (ms) => `${Math.round(ms / 100) / 10}s`;
 const oneLine = (m) => String(m?.message ?? m).split('\n')[0].replace(/^[A-Za-z]+\.[A-Za-z]+: /, '');
+// Long OAuth and tracking URLs bury the answer. Show about 100 characters; "surf url" prints the whole thing.
+const URL_MAX = 100;
+const shortUrl = (u, n = URL_MAX) => { u = String(u); return u.length > n ? u.slice(0, n - 1) + '…' : u; };
 const clip = (s, n) => { s = String(s).replace(/\s+/g, ' '); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 
 function normalizeUrl(u) {
@@ -48,6 +51,7 @@ function normalizeUrl(u) {
 // hooking whatever is new. WeakMaps mean closed pages are collected with their buffers.
 // ---------------------------------------------------------------------------
 const PAGES = new WeakMap();
+const TITLES = new WeakMap(); // page -> last title seen, for background tabs that answer slowly
 const CONTEXTS = new WeakSet();
 const events = []; // things worth telling the agent about: dialogs, downloads, new tabs
 let dialogPolicy = null; // { action, text, keep } set by "surf dialog", used by the next confirm/prompt
@@ -192,7 +196,7 @@ function watchPopup(s, p) {
 
 function backLine(s, e) {
   const back = e.back && !e.back.isClosed() ? e.back : s.current;
-  return back ? `popup closed, back to tab ${tabNo(s, back)} -> ${back.url()}` : 'popup closed';
+  return back ? `popup closed, back to tab ${tabNo(s, back)} -> ${shortUrl(back.url())}` : 'popup closed';
 }
 
 const pst = (page) => PAGES.get(page) || hookPage(page);
@@ -274,6 +278,41 @@ async function settle(page, st, mark, quiet = 50, cap = 250, ignore = new Set())
   if (navigating()) await fast.settleNav(page, st, { cap: NAV_CAP });
 }
 
+// After a page opens: DOMContentLoaded has fired, but a single-page app is often still showing "loading" and
+// fetching its first data. Give fetch/XHR that started with the page a moment to land, then let the DOM go quiet.
+// Costs one short quiet window on a static page; a page that never settles is released after ~2s.
+async function usable(page, st) {
+  if (page.isClosed()) return;
+  const fresh = () => st.inflight.size > 0;
+  await race(page.evaluate(QUIET, [60, 400]), 900);
+  if (fresh()) {
+    await until(() => !fresh(), 1800);
+    await race(page.evaluate(QUIET, [80, 500]), 1000);
+  }
+  // A loading splash (Gmail's "If you're having trouble loading...", "Just a moment...") is not the page yet.
+  // Wait for it to change, up to 8s; a page that stays on it is returned as is.
+  for (let end = Date.now() + 8000; Date.now() < end && !page.isClosed();) {
+    if (!await race(page.evaluate(SPLASH), 500)) break;
+    await sleep(200);
+  }
+}
+const SPLASH = () => {
+  const t = (document.body && document.body.innerText) || '';
+  return t.trim().length < 400 && /\bloading\b|please wait|just a moment|checking your browser/i.test(t);
+};
+
+// Used by click --snap: a dialog or menu often opens a beat after the click (a timer, an animation, a fetch).
+// Wait up to `first` ms for the DOM to move at all; once it does, wait for it to go quiet again (capped).
+const LATE = ([first, quiet, cap]) => new Promise((res) => {
+  let t, started = false;
+  const t0 = performance.now();
+  const done = () => { mo.disconnect(); res(started); };
+  const mo = new MutationObserver(() => { started = true; clearTimeout(t); t = setTimeout(done, performance.now() - t0 > cap ? 0 : quiet); });
+  mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  t = setTimeout(done, first);
+  setTimeout(done, cap);
+});
+
 const snapOf = (page, f) => (f.diff && typeof snap.snapshotDiff === 'function' ? snap.snapshotDiff(page, f) : snap.snapshot(page, f));
 
 // Run an action, settle, and say what happened in one short block.
@@ -302,15 +341,18 @@ async function act(s, f, fn) {
     await race(np.waitForLoadState('domcontentloaded', { timeout: NAV_CAP }), NAV_CAP);
     if (np.url() === 'about:blank') await race(np.waitForURL((u) => u.href !== 'about:blank', { waitUntil: 'commit', timeout: 1500 }), 1600);
     s.current = np;
-    status = `opened new tab ${tabNo(s, np)} -> ${np.url()}`;
+    status = `opened new tab ${tabNo(s, np)} -> ${shortUrl(np.url())}`;
     page = np;
   } else if (page.isClosed()) {
     const ev = events.find((e) => e.kind === 'popupclosed' && e.page === page);
     page = await s.page();
     if (ev) { ev.shown = true; status = backLine(s, ev); }
-    else status = `tab closed, now on tab ${tabNo(s, page)} -> ${page.url()}`;
-  } else if (page.url() !== before || st.docLoads !== docs) status = `navigated -> ${page.url()}`; // pushState counts: the URL differs
+    else status = `tab closed, now on tab ${tabNo(s, page)} -> ${shortUrl(page.url())}`;
+  } else if (page.url() !== before || st.docLoads !== docs) status = `navigated -> ${shortUrl(page.url())}`; // pushState counts: the URL differs
   if (info.notes.length) status += ` (${info.notes.join(', ')})`;
+
+  // The snapshot is the answer to "what did that do?", so give a late dialog or menu a moment to show up.
+  if ((f.snap || f.diff) && status.startsWith('ok') && !page.isClosed()) await race(page.evaluate(LATE, [450, 120, 1500]), 2200);
 
   const head = [status, ...await eventLines(takeEvents(t0), s)].join('\n');
   const hint = await hintFor(page);
@@ -561,7 +603,7 @@ const EVAL = async (code) => {
   return { v, body };
 };
 const fmt = (v) => {
-  if (typeof v === 'string') return v;
+  if (typeof v === 'string') return v === '' ? '""' : v; // an empty string must not print as nothing
   const j = JSON.stringify(v);
   if (j === undefined) return 'undefined';
   return j.length <= 200 ? j : JSON.stringify(v, null, 2);
@@ -571,7 +613,7 @@ const fmt = (v) => {
 // Commands
 // ---------------------------------------------------------------------------
 async function brief(page) {
-  return `${await page.title() || '(untitled)'}\n${page.url()}`;
+  return `${await page.title() || '(untitled)'}\n${shortUrl(page.url())}`;
 }
 
 const fmtCookie = (c) => `${c.name}=${clip(c.value, 60)}  ${c.domain}${c.path}${c.httpOnly ? ' httpOnly' : ''}${c.secure ? ' secure' : ''}${c.sameSite && c.sameSite !== 'None' ? ' ' + c.sameSite : ''}  ${c.expires > 0 ? 'expires ' + new Date(c.expires * 1000).toISOString().slice(0, 10) : 'session'}`;
@@ -645,6 +687,13 @@ const BLOCKERS = () => {
   }
   const heads = [title, ...[...document.querySelectorAll('h1, h2, [role=heading]')].slice(0, 4).map((h) => h.innerText || '')].join(' | ');
   if (/verify(ing)? (that )?you('| a)re (a )?(human|not a robot)|are you a robot|not a robot|prove you.re human|human verification/i.test(heads)) return { kind: 'bot', detail: 'verify you are human', key: 'bot human' };
+  // "Check the box to continue" pages (Amazon /checkpoint/continue and friends): a plain checkbox or button, no CAPTCHA widget.
+  const BOX = /check the box|tick the box|select the box|click the box|box to continue|i('| a)m (a )?human|confirm you('| a)re (a )?human|continue shopping/i;
+  const cpUrl = /\/(checkpoint|captcha|challenge|robot-?check|bot-?check|human-?check)(\/|$|\?)/i.test(location.pathname + location.search);
+  const bodyTop = ((document.body && document.body.innerText) || '').slice(0, 500);
+  if (/check the box|tick the box|select the box|click the box|box to continue/i.test(heads) || (cpUrl && BOX.test(bodyTop))) {
+    return { kind: 'bot', detail: 'checkbox checkpoint', key: 'bot checkbox' };
+  }
   const otp = document.querySelector('input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="totp" i], input[name*="2fa" i], input[name*="mfa" i], input[id*="otp" i], input[name*="verification_code" i], input[name*="verificationcode" i]');
   if (otp && shown(otp)) return { kind: 'otp', key: 'otp' };
   const pws = [...document.querySelectorAll('input[type=password]')].filter(shown);
@@ -659,7 +708,9 @@ const BLOCKERS = () => {
 
 const HINT = {
   captcha: (d) => `hint: CAPTCHA detected (${d}). Ask the user, then run: surf handoff "solve the captcha"`,
-  bot: (d) => `hint: bot check detected (${d}). It sometimes clears by itself, so try "surf wait 4000" once. If it stays, ask the user, then run: surf handoff "complete the check"`,
+  bot: (d) => d === 'checkbox checkpoint'
+    ? 'hint: checkpoint page ("check the box to continue"). Run "surf snap" and click the box or button once. If the same checkpoint comes back, the site thinks this is a bot: ask the user, then run: surf handoff "tick the box and continue"'
+    : `hint: bot check detected (${d}). It sometimes clears by itself, so try "surf wait 4000" once. If it stays, ask the user, then run: surf handoff "complete the check"`,
   otp: () => 'hint: a verification code is requested. Ask the user for the code, or run: surf handoff "enter the code"',
   login: () => 'hint: login page. If the user has an account here, run: surf handoff "sign in", or ask them for the login to use',
   signup: () => 'hint: sign-up form. Use details the user gave you. If a CAPTCHA or email code comes up, run: surf handoff "finish the sign-up"',
@@ -947,6 +998,7 @@ export const commands = {
       if (!/Download is starting/.test(e.message)) throw new Error(oneLine(e));
       await until(() => events.some((x) => x.kind === 'download' && x.t >= t0), 2000);
     }
+    await usable(page, pst(page));
     const extra = await eventLines(takeEvents(t0), s);
     const body = f.snap || f.diff ? await snapOf(page, f) : await brief(page);
     return [body, ...extra, await hintFor(page)].filter(Boolean).join('\n');
@@ -979,7 +1031,13 @@ export const commands = {
     const q = args.join(' ');
     if (!q) throw new Error('missing query. Example: surf find "sign in"');
     if (typeof snap.find === 'function') {
-      const r = await snap.find(page, q, f);
+      // Right after open or a click the element may render a moment later: look again for a second or so before giving up.
+      let r = await snap.find(page, q, f);
+      const miss = (x) => typeof x === 'string' && x.startsWith('no interactive element matches');
+      for (let end = Date.now() + 1500; miss(r) && Date.now() < end && !page.isClosed();) {
+        await sleep(250);
+        r = await snap.find(page, q, f).catch(() => r);
+      }
       return typeof r === 'string' ? r : JSON.stringify(r, null, 2);
     }
     const hits = await page.evaluate(FIND, q);
@@ -1270,7 +1328,13 @@ export const commands = {
   // cache (no lifecycle events fire), so drive history from the page and watch for the commit.
   async back(s) { return history(s, -1); },
   async forward(s) { return history(s, 1); },
-  async reload(s, a, f) { const p = await s.page(); await p.reload({ timeout: 30000 }); return brief(p); },
+  // Like open: settle on DOMContentLoaded. A page whose load event never fires (a hung image or ad) must not time out.
+  async reload(s, a, f) {
+    const p = await s.page();
+    await p.reload({ waitUntil: f.wait || 'domcontentloaded', timeout: f.timeout ? Number(f.timeout) : 30000 });
+    await usable(p, pst(p));
+    return brief(p);
+  },
   async url(s) { return (await s.page()).url(); },
   async title(s) { return (await s.page()).title(); },
 
@@ -1332,8 +1396,11 @@ export const commands = {
   async tabs(s) {
     await s.ensure();
     const rows = await Promise.all(s.pages().map(async (p, i) => {
-      const title = await race(p.title().catch(() => ''), 300); // a hung background tab must not hang the list
-      return `${p === s.current ? '*' : ' '} ${i + 1}  ${title || '(untitled)'}  ${p.url()}`;
+      // A busy background tab can be slow to answer: wait a little longer, then fall back to the last title we saw.
+      const t = await race(p.title(), p === s.current ? 400 : 1200);
+      if (t) TITLES.set(p, t);
+      const title = t || TITLES.get(p) || '';
+      return `${p === s.current ? '*' : ' '} ${i + 1}  ${clip(title || '(untitled)', 80)}  ${shortUrl(p.url())}`;
     }));
     return [...rows, ...popupLines(s)].join('\n');
   },
@@ -1361,7 +1428,8 @@ export const commands = {
       // Choose the neighbour ourselves; s.page() would wait on a slow tab or relaunch.
       if (!rest.length) s.current = await s.context.newPage();
       else if (wasCurrent) s.current = rest[Math.min(Math.max(i, 0), rest.length - 1)];
-      return commands.tabs(s);
+      const now = s.current;
+      return `closed tab ${i + 1}, now on tab ${tabNo(s, now)} -> ${shortUrl(now.url())}`;
     }
     const p = pick(a);
     s.current = p;
@@ -1479,7 +1547,9 @@ async function idle(st, to) {
     else if (Date.now() - since >= 400) return;
     await sleep(25);
   }
-  throw new Error(`network still busy after ${sec(to)} (${st.pending.size} requests pending)`);
+  const n = st.pending.size;
+  const hosts = [...new Set([...st.pending].map((r) => { try { return new URL(r.url()).host; } catch { return ''; } }).filter(Boolean))].slice(0, 3);
+  throw new Error(`network not quiet after ${sec(to)}: ${n} request${n === 1 ? '' : 's'} still pending${hosts.length ? ` (${hosts.join(', ')})` : ''}. Busy pages with ads, polling or streams never go quiet, and the page may still be usable. Try "surf snap", or wait for something specific: surf wait --text "..." or surf wait <selector>.`);
 }
 
 const ALIASES = { goto: 'open', navigate: 'open', go: 'open', snapshot: 'snap', shot: 'screenshot', ss: 'screenshot', js: 'eval', key: 'press', dblclick: 'click', rightclick: 'click', headed: 'show', headless: 'hide', logs: 'console', cookie: 'cookies', link: 'links' };

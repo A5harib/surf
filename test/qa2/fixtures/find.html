@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Find fixes</title></head>
+<body>
+<nav><a href="/releases">Changelog</a> <a href="/releases/tag/v1">v1.0 Latest</a></nav>
+<main>
+  <h2><a href="/releases">Releases <span>167</span></a></h2>
+  <a href="/releases">+ 167 releases</a>
+  <table role="grid"><tr>
+    <td><div role="checkbox" aria-checked="false" aria-labelledby="r1" style="display:inline-block;width:16px;height:16px;border:1px solid #888"></div></td>
+    <td id="r1"><span>Bank</span> <span>Statement ready. Your monthly statement for the account ending 4821 is available to view now, and your <b>secure</b> link expires soon</span></td>
+  </tr></table>
+  <div role="dialog"><button aria-label="Discard&nbsp;draft &#x202A;(Ctrl&#x2011;Shift&#x2011;D)&#x202C;"><span>&#xE872;</span></button></div>
+  <button>Save the report</button>
+  <ul><li><input type="checkbox" id="m"> <span>buy milk</span></li></ul>
+  <p>Last account activity: 5 minutes ago</p>
+  <div id="late"></div>
+</main>
+<script>
+  setTimeout(() => { document.getElementById('late').innerHTML = '<button>Appears later</button>'; }, 700);
+</script>
+</body></html>

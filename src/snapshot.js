@@ -32,7 +32,14 @@ function engine([o, root]) {
   const prefix = o.prefix || '';
   const MAXC = o.max || (text ? 40000 : 15000);
   const vw = innerWidth, vh = innerHeight;
-  const q = mode === 'find' ? String(o.query).toLowerCase() : '';
+  // Matching key for find: NFKC, no zero-width, bidi or private-use (icon font) characters, punctuation as
+  // spaces, lowercase. "Discard draft‪ (Ctrl-Shift-D)‬" contains "discard draft"; "Sign-in" matches "sign in".
+  const fkey = (s) => {
+    const f = (s || '').normalize('NFKC').replace(/[\p{Cf}\p{Co}]/gu, '').toLowerCase();
+    return f.replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || f.replace(/\s+/g, ' ').trim();
+  };
+  const q = mode === 'find' ? fkey(String(o.query)) : '';
+  const qWords = q ? [...new Set(q.split(' ').filter(Boolean))] : [];
   const filter = mode === 'links' && o.filter ? String(o.filter).toLowerCase() : '';
 
   // Per-frame state. A WeakMap keeps ids on elements that survive between snapshots.
@@ -66,6 +73,28 @@ function engine([o, root]) {
   // Comparison key: lowercase, no punctuation, so "Email *" equals "email".
   const norm = (s) => (s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const meaningless = (s) => !/[\p{L}\p{N}]/u.test(s);
+
+  // An image link and a title link to the same place with the same name (a product grid): keep the one with text.
+  const dupLoser = new WeakSet();
+  if (!o.noDup) {
+    const byHref = new Map();
+    for (const a of (root || document).querySelectorAll('a[href]')) {
+      const h = a.href;
+      if (!byHref.has(h)) byHref.set(h, []);
+      byHref.get(h).push(a);
+    }
+    for (const list of byHref.values()) {
+      if (list.length < 2) continue;
+      const texts = list.filter((a) => a.textContent.trim()).map((a) => norm(a.textContent)).filter(Boolean);
+      if (!texts.length) continue;
+      for (const a of list) {
+        if (a.textContent.trim()) continue;
+        const img = a.querySelector('img[alt]');
+        const alt = img ? norm(img.getAttribute('alt')) : norm(a.getAttribute('aria-label') || a.getAttribute('title'));
+        if (alt && texts.some((t) => t === alt || t.includes(alt) || alt.includes(t))) dupLoser.add(a);
+      }
+    }
+  }
 
   // ---- hrefs -------------------------------------------------------------
   function shortHref(raw) {
@@ -102,6 +131,7 @@ function engine([o, root]) {
       const ty = (el.type || 'text').toLowerCase();
       if (['button', 'submit', 'reset', 'image'].includes(ty)) return 'button';
       if (ty === 'checkbox' || ty === 'radio') return ty;
+      if (ty === 'file') return 'file';
       if (ty === 'range') return 'slider';
       if (ty === 'search') return 'searchbox';
       return 'textbox';
@@ -175,7 +205,54 @@ function engine([o, root]) {
       if (t) return clean(t);
     }
     const sub = el.querySelector && el.querySelector('[title]');
-    return clean(el.getAttribute('title') || el.getAttribute('placeholder') || (sub && sub.getAttribute('title')) || el.getAttribute('name') || '');
+    const near = nearLabel(el, tag).replace(/\s*[*:]+$/, '');
+    const nmv = clean(el.getAttribute('title') || near || el.getAttribute('placeholder') || (sub && sub.getAttribute('title')) || el.getAttribute('name') || '');
+    // An image link with no alt (the HN logo) would read link "link": name it after where it goes.
+    if (!nmv && !text && isLink(el) && /^https?:/.test(el.href)) {
+      const u = new URL(el.href);
+      return clean((u.host.replace(/^www\./, '') + u.pathname).replace(/\/$/, ''), 60);
+    }
+    return nmv;
+  }
+
+  // A subtree a person cannot see although CSS says it is visible: a single-page app's cached view parked
+  // far off the top or left edge (absolute or transformed), or a zero-size box that clips its content.
+  // Gmail keeps old views like this, and without the check their stale counts and rows repeat in snap and find.
+  function parked(el) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) {
+      if (!el.firstElementChild && !el.textContent.trim()) return false;
+      const cs = getComputedStyle(el);
+      return (r.width === 0 && cs.overflowX !== 'visible') || (r.height === 0 && cs.overflowY !== 'visible');
+    }
+    if (r.right + scrollX > -20 && r.bottom + scrollY > -20) return false; // reachable by scrolling
+    const cs = getComputedStyle(el);
+    return cs.position === 'absolute' || cs.position === 'fixed' || cs.transform !== 'none';
+  }
+
+  // A field whose label is plain text beside it, not a <label for>: "First Name:" in the cell to the left,
+  // or the text just before the field in the same parent. Without this the name falls back to a code-ish name="customer.firstName".
+  function nearLabel(el, tag) {
+    if (tag === 'input') {
+      if (['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'hidden', 'file'].includes((el.type || 'text').toLowerCase())) return '';
+    } else if (tag !== 'select' && tag !== 'textarea') return '';
+    const grab = (n) => {
+      if (n.nodeType === 3) return n.data.replace(/\s+/g, ' ').trim();
+      if (n.nodeType !== 1 || SKIP.has(n.localName) || n.querySelector('input,select,textarea,button') || !n.checkVisibility(CSSVIS)) return '';
+      return txt(n, 120);
+    };
+    const cell = el.closest('td,th');
+    if (cell && cell.previousElementSibling) {
+      const t = grab(cell.previousElementSibling);
+      if (t && t.length <= 60) return t;
+    }
+    for (let n = el.previousSibling, i = 0; n && i < 5; n = n.previousSibling, i++) {
+      if (n.nodeType === 1 && /^(input|select|textarea|button)$/.test(n.localName)) break;
+      if (n.nodeType === 1 && n.localName === 'br') continue;
+      const t = grab(n);
+      if (t) return t.length <= 60 ? t : '';
+    }
+    return '';
   }
 
   function refId(el) {
@@ -195,7 +272,17 @@ function engine([o, root]) {
       else if (ty === 'password') s += el.value ? ' value=•••' : '';
       else if (el.value && !['submit', 'button', 'reset', 'image', 'file'].includes(ty)) s += ` value="${clean(el.value, 60)}"`;
       if (el.placeholder && norm(el.placeholder) !== norm(nm)) s += ` placeholder="${clean(el.placeholder, 40)}"`;
-      if (ty && !['text', 'checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'textarea'].includes(ty)) s += ` type=${ty}`;
+      if (ty === 'file') {
+        const names = el.files ? [...el.files].map((x) => x.name) : [];
+        if (el.accept) s += ` accept="${clean(el.accept, 40)}"`;
+        if (el.multiple) s += ' multiple';
+        s += names.length ? ` files="${clean(names.join(', '), 60)}"` : ' [no file chosen]';
+      } else if (ty && !['text', 'checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'textarea'].includes(ty)) s += ` type=${ty}`;
+    } else if (el.isContentEditable && el.getAttribute('contenteditable') !== null && el.getAttribute('contenteditable') !== 'false') {
+      // A rich editor or compose box: its text is the value (the name is usually an aria-label like "Message body").
+      const v = clean(el.innerText || el.textContent, 80);
+      const a = norm(v), b = norm(nm);
+      if (v && !(b && (a === b || a.startsWith(b)))) s += ` value="${v}"`;
     } else if (tag === 'select') {
       const sel = el.selectedOptions[0];
       if (sel) s += ` value="${clean(sel.text, 40)}"`;
@@ -225,6 +312,7 @@ function engine([o, root]) {
     s += states(el, tag, nm);
     if (isLink(el)) { const h = hrefOf(el); if (h) s += ' -> ' + h; }
     if (t.hover) s += ' [hover]';
+    if (t.hidFile) s += ' [hidden input, upload works on it]';
     return s;
   }
 
@@ -351,7 +439,7 @@ function engine([o, root]) {
 
   function addToken(t) {
     const el = t.el;
-    if (!text && !t.hover) {
+    if (!text && !t.hover && !t.hidFile) {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) return;
       if (vp && outside(r)) { (r.bottom <= 0 ? above : below).r++; return; }
@@ -361,15 +449,32 @@ function engine([o, root]) {
       if (t.k === 'img') return;
       if (mode === 'find') {
         const nm = t.name ?? (t.name = nameOf(el));
-        const hay = [nm, el.getAttribute('title'), el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('alt'), el.getAttribute('name'), el.id, el.localName === 'input' ? el.value : '', isLink(el) ? hrefOf(el) : ''].join('\n').toLowerCase();
-        if (!hay.includes(q)) return;
-        const n = nm.toLowerCase();
-        found.push({ line: describe(t), rank: n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 3 });
+        // Rank: exact name, name starts with the query, query as whole words in the name, anywhere in the name,
+        // in another attribute (title, href...), then every word somewhere. "Releases" beats "Changelog -> /releases".
+        const n = fkey(nm);
+        // The name is clipped at 100 chars; a mail row's checkbox is labelled by the whole row, so match the full text.
+        const lb = el.getAttribute('aria-labelledby');
+        const rt = el.getRootNode();
+        const long = [
+          /^(input|select|textarea)$/.test(el.localName) ? '' : txt(el, 600),
+          lb ? lb.split(/\s+/).map((id) => { const e = (rt.getElementById && rt.getElementById(id)) || document.getElementById(id); return e ? txt(e, 600) : ''; }).join(' ') : '',
+          el.getAttribute('aria-label') || '',
+        ].join(' ');
+        const full = fkey(long);
+        const w = (s) => (' ' + s + ' ').includes(' ' + q + ' ');
+        let rank = n === q ? 0 : n.startsWith(q + ' ') ? 1 : w(n) ? 2 : n.includes(q) ? 3 : w(full) ? 3 : full.includes(q) ? 4 : -1;
+        if (rank < 0) {
+          const hay = fkey([el.getAttribute('title'), el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('alt'), el.getAttribute('name'), el.id, el.localName === 'input' ? el.value : '', isLink(el) ? hrefOf(el) : ''].join(' '));
+          const all = n + ' ' + full + ' ' + hay;
+          rank = hay.includes(q) ? 5 : qWords.length > 1 && qWords.every((x) => all.includes(x)) ? 6 : -1;
+        }
+        if (rank < 0) return;
+        found.push({ line: describe(t), rank });
       } else if (isLink(el)) {
         const nm = t.name ?? (t.name = nameOf(el));
         const href = el.href;
         if (!href || /^javascript:/i.test(href)) return;
-        if (filter && !(nm.toLowerCase().includes(filter) || href.toLowerCase().includes(filter))) return;
+        if (filter && !(nm.toLowerCase().includes(filter) || fkey(nm).includes(fkey(filter)) || href.toLowerCase().includes(filter))) return;
         found.push({ key: nm + '\0' + href, line: `@${refId(el)} ${nm || '(no text)'} -> ${href}` });
       }
       return;
@@ -463,6 +568,7 @@ function engine([o, root]) {
     }
     if (SKIP.has(tag)) return;
     if (el.getAttribute('aria-hidden') === 'true') return;
+    if (tag === 'a' && dupLoser.has(el)) return;
     const rl = el.getAttribute('role');
 
     // Visibility. Opacity 0 hides an element from people but not from a click,
@@ -471,9 +577,17 @@ function engine([o, root]) {
     if (!el.checkVisibility(VIS)) {
       if (el.checkVisibility(CSSVIS)) {
         if (text || !isInter(el, tag, rl)) return;
+        // A custom checkbox hides its own input (or its wrapper). A whole faded-out container is a hidden view.
+        let hiddenAbove = false;
+        for (let n = el, i = 0; n && n !== document.documentElement && i < 80; n = n.parentElement || (n.getRootNode() && n.getRootNode().host), i++) {
+          if (getComputedStyle(n).opacity === '0') { hiddenAbove = n !== el && n !== el.parentElement; break; }
+        }
+        if (hiddenAbove) return;
         tok = { el, k: 'ref' };
       } else {
         if (getComputedStyle(el).display === 'contents') { children(el); return; }
+        // A file input is usually hidden behind a styled button; the agent can still upload to it.
+        if (tag === 'input' && el.type === 'file' && !text && !el.closest('[hidden]:not(input)')) { addToken({ el, k: 'ref', hidFile: true }); return; }
         // A button that is display:none under a visible parent is usually hover-only.
         if (tag === 'button' && !text && !lite && hoverLeft > 0 && !el.hidden && !cellMode && !el.textContent.trim() && hoverRow(el)) {
           hoverLeft--;
@@ -482,6 +596,8 @@ function engine([o, root]) {
         return;
       }
     }
+
+    if (!INLINE.has(tag) && !cellMode && el !== document.body && el !== document.documentElement && parked(el)) return;
 
     let rect = null;
     if (vp && !INLINE.has(tag) && !cellMode) {
@@ -646,23 +762,36 @@ function engine([o, root]) {
     if (gapAround) gap = true;
   }
 
-  // No control matches: the query may be plain text beside controls ("buy milk" next to its checkbox).
-  function nearText() {
-    const tw = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-    let hits = 0;
-    for (let n = tw.nextNode(); n && hits < 3; n = tw.nextNode()) {
-      if (!n.data.toLowerCase().includes(q)) continue;
-      const host = n.parentElement;
-      if (!host || SKIP.has(host.localName) || !host.checkVisibility(VIS)) continue;
-      let box = host;
+  // No control names the query well: it may be plain text ("buy milk" beside its checkbox, a mail row's subject
+  // split over <b> and <span>). Report the smallest visible elements whose text contains it, with the control
+  // that holds the text or the controls beside it.
+  function plainText() {
+    const hits = [];
+    const visible = (el) => el.checkVisibility(VIS) && !parked(el) && el.getAttribute('aria-hidden') !== 'true';
+    const kids = (el) => [...(el.shadowRoot ? el.shadowRoot.children : el.children)].filter((c) => !SKIP.has(c.localName) && c.localName !== 'svg');
+    const hunt = (el) => {
+      if (hits.length >= 3) return;
+      const inner = kids(el).filter((c) => fkey(c.textContent).includes(q));
+      const shown = inner.filter((c) => c.checkVisibility(CSSVIS));
+      if (shown.length) { for (const c of shown) if (!parked(c)) hunt(c); return; }
+      if (!inner.length && el !== document.body && visible(el)) hits.push(el);
+    };
+    hunt(document.body || document.documentElement);
+    for (const el of hits) {
+      const holder = el.closest(SEL_INTER);
+      const line = `text "${clean(txt(el, 200) || el.textContent, 80)}"`;
+      if (holder && holder.checkVisibility(CSSVIS) && holder.getBoundingClientRect().width > 0) {
+        found.push({ rank: 5.5, line: `${line} inside ${describe({ el: holder, k: 'ref' })}` });
+        continue;
+      }
+      let box = el.parentElement;
       let ctl = [];
-      for (let d = 0; d < 4 && box && !ctl.length; d++, box = box.parentElement) {
+      for (let d = 0; d < 4 && box && box !== document.body && !ctl.length; d++, box = box.parentElement) {
         ctl = [...box.querySelectorAll(SEL_INTER)].filter((e) => e.checkVisibility(CSSVIS) && e.getBoundingClientRect().width > 0);
       }
-      if (!ctl.length) continue;
-      hits++;
-      found.push({ rank: 5, line: `text "${clean(n.data, 60)}" is not a control. Controls beside it:` });
-      for (const e of ctl.slice(0, 6)) found.push({ rank: 5, line: '  ' + describe({ el: e, k: 'ref' }) });
+      if (ctl.length > 4) ctl = []; // climbed into a whole section: those controls are not "beside" the text
+      found.push({ rank: 5.5, line: ctl.length ? `${line} is not a control. Controls beside it:` : `${line} (plain text, no control near it)` });
+      for (const e of ctl.slice(0, 4)) found.push({ rank: 5.5, line: '  ' + describe({ el: e, k: 'ref' }) });
     }
   }
 
@@ -694,7 +823,7 @@ function engine([o, root]) {
     walkAll(body, 1500, mainEl);
     if (lines.some((l) => l.trim())) out = out.concat(['', '--- outside main content ---'], lines);
   }
-  if (mode === 'find' && !found.length) nearText();
+  if (mode === 'find' && !found.some((f) => f.rank < 5)) plainText();
   const res = { lines: out, truncated: cut, above: ab, below: be, shortened };
   if (collect) res.found = found;
   if (o.head) {

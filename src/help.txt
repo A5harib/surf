@@ -3,8 +3,9 @@ The browser starts on first use and stays warm. Every command is one quick call.
 
 LOOK
   surf open <url> [--new] [--wait load|networkidle]   go to a page, prints title and url
-  surf snap [--max N]              page as text, interactive elements get @refs
-  surf find <query>                where is "sign in"? prints refs or selectors
+  surf snap [--max N]              page as text, interactive elements get @refs; --max is characters (default 15000)
+                                   hidden views (display:none, parked off screen, zero-size) are left out
+  surf find <query>                where is "sign in"? exact name first, then partial, then plain text
   surf links [filter]              every link as: text -> url
   surf text [target] | html [target] [--out f]        page text, or outer HTML
   surf screenshot [file] [--full] [--max-height N] [--el target] [--scale 0.5] [--jpeg]

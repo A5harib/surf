@@ -1,0 +1,5 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Late dialog</title></head>
+<body>
+<button id="open" onclick="setTimeout(() => { const d = document.createElement('div'); d.setAttribute('role', 'dialog'); d.innerHTML = '<p>Late dialog text</p><button>Confirm late</button>'; document.body.appendChild(d); }, 300)">Open dialog</button>
+</body></html>
