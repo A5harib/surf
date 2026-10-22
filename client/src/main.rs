@@ -16,7 +16,7 @@ type Flags = Map<String, Value>;
 
 // Must stay in sync with VALUE_FLAGS in src/client.js (which bin/surf.js uses).
 const VALUE_FLAGS: &[&str] = &[
-    "session", "out", "timeout", "wait", "frame", "button", "max", "delay", "type", "quality", "url", "text", "el",
+    "profile", "session", "out", "timeout", "wait", "frame", "button", "max", "delay", "type", "quality", "url", "text", "el",
     "gone", "load", "filter", "scale", "max-height",
 ];
 
@@ -168,28 +168,60 @@ fn split_batch(text: &str) -> Res<Vec<Value>> {
 
 // ---------- paths ----------
 
-/// Same as `resolveHome` in src/paths.js.
-fn resolve_home(session: Option<&Value>) -> Res<PathBuf> {
-    let base = match env::var("SURF_HOME") {
+fn base_dir() -> PathBuf {
+    match env::var("SURF_HOME") {
         Ok(h) if !h.is_empty() => PathBuf::from(h),
         _ => {
             let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_else(|| ".".into());
             PathBuf::from(home).join(".surf")
         }
+    }
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// Same as `NAME_RE` in src/client.js: /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.
+fn valid_name(n: &str) -> bool {
+    let mut chars = n.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && n.len() <= 40
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Same order as `profileName` in src/client.js: flag, SURF_PROFILE, SURF_SESSION, `<base>/current`, "default".
+fn profile_name(flag: Option<&Value>) -> Res<String> {
+    let from_flag = match flag {
+        Some(Value::Bool(true)) => return Err("--profile needs a name, e.g. --profile work".into()),
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
     };
-    let session = match session {
-        None => env::var("SURF_SESSION").ok(),
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => return Err("The \"path\" argument must be of type string. Received type boolean (true)".into()),
+    let current = || {
+        let text = fs::read(base_dir().join("current")).ok()?;
+        Some(String::from_utf8_lossy(&text).trim_matches(is_ws).to_string()).filter(|t| !t.is_empty())
     };
-    Ok(match session {
-        Some(s) if !s.is_empty() && s != "default" => {
-            let joined = base.join("sessions").join(s);
-            // path.join normalizes separators on Windows; mirror it so printed paths match.
-            if cfg!(windows) { clean(PathBuf::from(joined.to_string_lossy().replace('/', "\\"))) } else { clean(joined) }
-        }
-        _ => base,
-    })
+    let name = from_flag
+        .or_else(|| env_nonempty("SURF_PROFILE"))
+        .or_else(|| env_nonempty("SURF_SESSION"))
+        .or_else(current)
+        .unwrap_or_else(|| "default".into());
+    if valid_name(&name) {
+        Ok(name)
+    } else {
+        Err(format!("bad profile name \"{name}\". Use letters, digits, dot, dash or underscore (max 40)."))
+    }
+}
+
+/// "default" is the base dir itself, anything else is `<base>/profiles/<name>`.
+fn profile_home(name: &str) -> PathBuf {
+    let base = base_dir();
+    if name == "default" {
+        return base;
+    }
+    let joined = base.join("profiles").join(name);
+    // path.join normalizes separators on Windows; mirror it so printed paths match.
+    if cfg!(windows) { clean(PathBuf::from(joined.to_string_lossy().replace('/', "\\"))) } else { clean(joined) }
 }
 
 /// Resolves `..` lexically, like path.join, so messages stay tidy.
@@ -326,6 +358,7 @@ fn spawn_daemon(home: &Path, log: &Path) -> Res<()> {
     cmd.arg(script)
         .env("SURF_HOME", home)
         .env("SURF_SESSION", "")
+        .env("SURF_PROFILE", "")
         .stdin(Stdio::null())
         .stdout(log_file)
         .stderr(log_err);
@@ -368,7 +401,6 @@ fn ensure_daemon(home: &Path, state: &Path) -> Res<Endpoint> {
         return Ok(ep);
     }
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(state);
     let log = home.join("daemon.log");
     spawn_daemon(home, &log)?;
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -470,12 +502,14 @@ fn print(results: &[Value], json_mode: bool, cmds: &[Value]) -> bool {
 
 // ---------- local commands ----------
 
-/// `mcp`, `setup` and `do` skip the daemon: they run a sibling script with the raw argv
-/// after the command word, same as the LOCAL table in bin/surf.js.
-fn run_local(cmd: &str, argv: &[String], home: &Path) -> Option<Res<i32>> {
-    let script = match cmd {
-        "mcp" => "mcp.js",
-        "setup" | "do" => "agents.js",
+/// `mcp`, `setup`, `do`, `profile` and `profiles` skip the daemon: they run a sibling script with
+/// the raw argv after the command word, same as the LOCAL table in bin/surf.js.
+/// SURF_HOME stays the base dir (profiles live under it); an explicit profile goes down by name.
+fn run_local(cmd: &str, argv: &[String], picked: Option<&str>) -> Option<Res<i32>> {
+    let (script, lead): (&str, &[&str]) = match cmd {
+        "mcp" => ("mcp.js", &[]),
+        "profile" | "profiles" => ("profiles.js", &[]),
+        "setup" | "do" => ("agents.js", &[cmd]),
         _ => return None,
     };
     let path = daemon_script().with_file_name(script);
@@ -483,16 +517,13 @@ fn run_local(cmd: &str, argv: &[String], home: &Path) -> Option<Res<i32>> {
         return Some(Err(format!("{} not found", path.display())));
     }
     let after = argv.iter().position(|a| a == cmd).map_or(0, |i| i + 1);
-    let lead: &[&str] = if cmd == "mcp" { &[] } else { &[cmd] };
     let node = env::var_os("SURF_NODE").filter(|n| !n.is_empty()).unwrap_or_else(|| "node".into());
-    let status = Command::new(node)
-        .arg(&path)
-        .args(lead)
-        .args(&argv[after..])
-        .env("SURF_HOME", home)
-        .env("SURF_SESSION", "")
-        .status();
-    Some(status.map(|s| s.code().unwrap_or(1)).map_err(|e| format!("could not start node: {e}")))
+    let mut child = Command::new(node);
+    child.arg(&path).args(lead).args(&argv[after..]);
+    if let Some(name) = picked {
+        child.env("SURF_PROFILE", name).env("SURF_SESSION", "");
+    }
+    Some(child.status().map(|s| s.code().unwrap_or(1)).map_err(|e| format!("could not start node: {e}")))
 }
 
 // ---------- main ----------
@@ -505,9 +536,13 @@ fn run() -> Res<i32> {
         write_out(&help_text());
         return Ok(0);
     }
-    let home = resolve_home(flags.get("session"))?;
+    let pick = flags.get("profile").or(flags.get("session"));
+    let name = profile_name(pick)?;
+    let home = profile_home(&name);
+    let explicit = truthy(pick).then_some(name.as_str());
+    flags.shift_remove("profile");
     flags.shift_remove("session");
-    if let Some(code) = run_local(&cmd, &argv, &home) {
+    if let Some(code) = run_local(&cmd, &argv, explicit) {
         return code;
     }
     let state = home.join("daemon.json");
@@ -518,9 +553,7 @@ fn run() -> Res<i32> {
 
     // status must not boot a browser just to report that none is running.
     if cmd == "status" && !read_state(&state).as_ref().and_then(endpoint).is_some_and(|ep| healthy(&ep)) {
-        write_out(format!("browser: not running
-home: {}
-", home.display()).as_bytes());
+        write_out(format!("browser: not running\nprofile: {name}\nhome: {}\n", home.display()).as_bytes());
         return Ok(0);
     }
 

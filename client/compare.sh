@@ -10,10 +10,10 @@ OUT="$(mktemp -d)"
 pass=0; fail=0
 
 # Daemon shutdown takes a few seconds (closing Chrome). Wait for its state file to vanish.
-settle() { local f="$SURF_HOME/${1:+sessions/$1/}daemon.json" i; for i in $(seq 1 100); do [ -f "$f" ] || break; sleep 0.2; done; sleep 1; }
+settle() { local f="$SURF_HOME/${1:+profiles/$1/}daemon.json" i; for i in $(seq 1 100); do [ -f "$f" ] || break; sleep 0.2; done; sleep 1; }
 
 # Strip the only non-deterministic field.
-norm() { sed -E 's/"ms":[0-9]+/"ms":N/g' "$1" > "$1.n"; }
+norm() { sed -E 's/"ms":[0-9]+/"ms":N/g; s/daemon pid: [0-9]+/daemon pid: N/; s/chrome pid: [0-9]+, up [0-9]+s/chrome pid: N, up Ns/' "$1" > "$1.n"; }
 
 # run_one <label> <script>: $S is the client under test.
 run_one() {
@@ -61,6 +61,16 @@ case_ "batch single"        "\$S batch 'url'"
 case_ "value flag then flag" "$OPEN >/dev/null; \$S wait --load --timeout 5; \$S wait --load --timeout 5 --json"
 case_ "negative positional" "$OPEN >/dev/null; \$S scroll down -500; \$S scroll down -500 --json"
 case_ "value flag at end"   "$OPEN >/dev/null; \$S snap --filter; \$S snap --filter --json"
+case_ "profile flag"        "\$S --profile pf open example.com; \$S --profile pf url; \$S --profile pf status; \$S --profile pf stop; settle pf; \$S --profile pf stop; settle pf"
+case_ "profile env"         "SURF_PROFILE=pe \$S open example.com; SURF_PROFILE=pe \$S status; SURF_PROFILE=pe \$S stop; settle pe; SURF_PROFILE=pe \$S stop; settle pe"
+case_ "profile flag beats env" "SURF_PROFILE=zzz \$S --profile pf2 open example.com; \$S --profile pf2 stop; settle pf2; SURF_SESSION=ss \$S --profile=pf2 stop"
+case_ "current file"        "\$S open example.com; \$S status; \$S stop; settle pc; rm -f \"\$SURF_HOME/current\"" "printf '  pc  \n' > \"\$SURF_HOME/current\""
+case_ "current file bad"    "\$S url; \$S status; rm -f \"\$SURF_HOME/current\"" "printf '../evil' > \"\$SURF_HOME/current\""
+case_ "bad name ../x"       "\$S --profile ../x url; \$S --profile=a/b url; SURF_PROFILE=-x \$S url; \$S --profile \$(printf 'a%.0s' \$(seq 41)) url"
+case_ "bare --profile"      "\$S url --profile; \$S --profile; \$S help --profile"
+case_ "empty --profile="    "\$S --profile= status"
+case_ "profile list"        "\$S profile; \$S profiles; \$S profile path; \$S profile path pf; \$S --profile pf profile path"
+case_ "status not running"  "\$S status; \$S --profile nosuch status; SURF_PROFILE=nosuch2 \$S status" "\$S stop; settle"
 case_ "help"                "\$S help"
 case_ "no args"             "\$S"
 case_ "--help"              "\$S open --help"
