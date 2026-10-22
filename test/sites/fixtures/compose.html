@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Compose fixture</title>
+<style>
+  /* Gmail's shape: the compose window's ancestors are visibility:hidden and the
+     dialog turns visibility back on (seen on mail.google.com, 2026-10-23). */
+  .dw { visibility: hidden; position: absolute; inset: 0; }
+  .nH { visibility: hidden; }
+  .dlg { visibility: visible; position: absolute; right: 20px; bottom: 0; width: 560px; background: #fff; border: 1px solid #ccc; }
+  .gone { display: none; }
+</style></head>
+<body>
+<main><h1>Inbox</h1><p>Three new messages.</p></main>
+<div class="dw">
+  wrapper text people never see
+  <button>Hidden wrapper button</button>
+  <div class="nH"><div class="nH">
+    <div class="dlg" role="dialog">
+      <h2>New Message</h2>
+      <form>
+        <input role="combobox" aria-label="To recipients">
+        <input name="subjectbox" aria-label="Subject" placeholder="Subject">
+      </form>
+      <div contenteditable="true" role="textbox" aria-label="Message Body" style="min-height:80px"></div>
+      <div role="button" tabindex="1" aria-label="Send (Ctrl-Enter)">Send</div>
+      <div role="button" tabindex="1" aria-label="Discard draft">x</div>
+    </div>
+  </div></div>
+  <div class="gone"><div style="visibility:visible"><button>Inside display none</button></div></div>
+</div>
+</body></html>
