@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>FakeAuth</title>
+<h1>FakeAuth consent</h1>
+<button id="approve">Approve</button>
+<script>
+  const q = new URLSearchParams(location.search);
+  const done = () => { opener.postMessage({ token: 't123', user: 'ana' }, q.get('origin')); window.close(); };
+  document.getElementById('approve').onclick = done;
+  if (q.get('mode') === 'auto') setTimeout(done, 400);
+</script>

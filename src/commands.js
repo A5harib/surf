@@ -61,10 +61,11 @@ function takeEvents(since) {
   events.length = 0;
   return out;
 }
-async function eventLines(list) {
+async function eventLines(list, s) {
   const out = [];
   for (const e of list) {
-    if (e.kind === 'dialog') out.push(`dialog ${e.type} "${clip(e.message, 120)}" ${e.result}`);
+    if (e.kind === 'popupclosed' && !e.shown && s) { e.shown = true; out.push(backLine(s, e)); }
+    else if (e.kind === 'dialog') out.push(`dialog ${e.type} "${clip(e.message, 120)}" ${e.result}`);
     else if (e.kind === 'download') {
       await race(e.done, 20000);
       out.push(e.path ? `download -> ${e.path}` : e.error ? `download ${e.name} failed: ${e.error}` : `download ${e.name} started, still saving`);
@@ -157,11 +158,39 @@ function hookContext(s) {
   if (!ctx) return;
   if (!CONTEXTS.has(ctx)) {
     CONTEXTS.add(ctx);
-    ctx.on('page', (p) => { hookPage(p); note({ kind: 'tab', page: p }); s.current = p; });
+    ctx.on('page', (p) => { hookPage(p); note({ kind: 'tab', page: p }); watchPopup(s, p); s.current = p; });
     // A fresh context (Chrome relaunched) has lost the fast-mode blocklist.
     reapplyFastMode?.(ctx).catch(() => {});
   }
-  for (const p of ctx.pages()) hookPage(p);
+  for (const p of ctx.pages()) { hookPage(p); watchPopup(s, p); }
+}
+
+// ---------------------------------------------------------------------------
+// Popups (OAuth "Sign in with Google", payment windows). A popup becomes the current tab when it
+// opens. When it closes, the current tab goes back to the page that opened it and the next
+// result says so.
+// ---------------------------------------------------------------------------
+const OPENER = new WeakMap();      // popup page -> page that opened it
+const QUIET_CLOSE = new WeakSet(); // tabs the agent closed itself: nothing to announce
+const WATCHED = new WeakSet();
+
+function watchPopup(s, p) {
+  if (WATCHED.has(p)) return;
+  WATCHED.add(p);
+  p.opener().then((o) => { if (o && !OPENER.has(p)) OPENER.set(p, o); }, () => {});
+  p.once('close', () => {
+    const op = OPENER.get(p);
+    if (!op || QUIET_CLOSE.has(p)) return;
+    const back = !op.isClosed() ? op : s.pages().filter((x) => x !== p).pop();
+    if (!back) return;
+    if (s.current === p || !s.current || s.current.isClosed()) s.current = back;
+    note({ kind: 'popupclosed', page: p, back });
+  });
+}
+
+function backLine(s, e) {
+  const back = e.back && !e.back.isClosed() ? e.back : s.current;
+  return back ? `popup closed, back to tab ${tabNo(s, back)} -> ${back.url()}` : 'popup closed';
 }
 
 const pst = (page) => PAGES.get(page) || hookPage(page);
@@ -226,14 +255,16 @@ const QUIET = ([quiet, cap]) => new Promise((res) => {
   setTimeout(done, cap);
 });
 
-async function settle(page, st, mark, quiet = 50, cap = 250) {
+async function settle(page, st, mark, quiet = 50, cap = 250, ignore = new Set()) {
+  // Requests already hanging before the action (ad beacons, long polls) are not what this action is waiting for.
+  const fresh = () => [...st.inflight].some((r) => !ignore.has(r));
   const navigating = () => st.navCount !== mark || st.navPending > 0;
   const quietWait = (q, c) => race(page.evaluate(QUIET, [q, c]), c + 500);
   if (!navigating()) {
     await quietWait(quiet, cap); // a destroyed context here means a navigation began, handled below
     // A click that fires fetch() renders after the response, so wait for it, but only if one is in flight.
-    if (st.inflight.size && !navigating()) {
-      await until(() => !st.inflight.size || navigating(), 1500);
+    if (fresh() && !navigating()) {
+      await until(() => !fresh() || navigating(), 1500);
       if (!navigating()) await quietWait(quiet, cap);
     }
   }
@@ -253,30 +284,35 @@ async function act(s, f, fn) {
   const st = pst(page);
   const t0 = Date.now(), mark = st.navCount, docs = st.docLoads, before = page.url();
   const info = { notes: [], download: false };
+  const hanging = new Set(st.inflight);
   await fn(page, info);
 
   const popup = () => events.find((e) => e.kind === 'tab' && e.t >= t0 && e.page !== page && !e.page.isClosed())?.page;
   let np = popup();
-  if (!np && !page.isClosed()) await settle(page, st, mark);
+  if (!np && !page.isClosed()) await settle(page, st, mark, 50, 250, hanging);
   np = np || popup();
   if (info.download) await until(() => events.some((e) => e.kind === 'download' && e.t >= t0), 2000);
 
   let status = 'ok';
   if (np) {
+    if (!OPENER.has(np)) OPENER.set(np, page);
     await race(np.waitForLoadState('domcontentloaded', { timeout: NAV_CAP }), NAV_CAP);
     if (np.url() === 'about:blank') await race(np.waitForURL((u) => u.href !== 'about:blank', { waitUntil: 'commit', timeout: 1500 }), 1600);
     s.current = np;
     status = `opened new tab ${tabNo(s, np)} -> ${np.url()}`;
     page = np;
   } else if (page.isClosed()) {
+    const ev = events.find((e) => e.kind === 'popupclosed' && e.page === page);
     page = await s.page();
-    status = `tab closed, now on tab ${tabNo(s, page)} -> ${page.url()}`;
+    if (ev) { ev.shown = true; status = backLine(s, ev); }
+    else status = `tab closed, now on tab ${tabNo(s, page)} -> ${page.url()}`;
   } else if (page.url() !== before || st.docLoads !== docs) status = `navigated -> ${page.url()}`; // pushState counts: the URL differs
   if (info.notes.length) status += ` (${info.notes.join(', ')})`;
 
-  const head = [status, ...await eventLines(takeEvents(t0))].join('\n');
-  if (!(f.snap || f.diff)) return head;
-  return (head === 'ok' ? '' : head + '\n') + await snapOf(page, f);
+  const head = [status, ...await eventLines(takeEvents(t0), s)].join('\n');
+  const hint = await hintFor(page);
+  if (!(f.snap || f.diff)) return hint ? `${head}\n${hint}` : head;
+  return (head === 'ok' ? '' : head + '\n') + await snapOf(page, f) + (hint ? `\n${hint}` : '');
 }
 
 // ---------------------------------------------------------------------------
@@ -399,15 +435,36 @@ async function editText(page, el, text) {
   }
 }
 
+// The nearest ancestor (or the element itself) that a person could actually click: shown, not tiny.
+const CLICK_HOST = (e) => {
+  for (let n = e; n && n !== document.body; n = n.parentElement) {
+    const r = n.getBoundingClientRect();
+    if (r.width >= 10 && r.height >= 10 && getComputedStyle(n).opacity !== '0') return n;
+  }
+  return e;
+};
+
 async function selectOpt(page, el, vals, f, info, what) {
   const T = timeout(f);
   const opts = await el.evaluate((e) => (e.tagName === 'SELECT' ? [...e.options].map((o, i) => ({ i, v: o.value, l: o.text.trim() })) : null));
   if (!opts) {
-    // Custom dropdown (React Select and friends): open it, click the option by its text.
-    await clickEl(el, f, info, what);
+    // Custom dropdown (React Select and friends): open it, click the option by its text. Searchable ones
+    // show nothing until you type, so if the option is not there, type the text and look again.
+    // React Select hides its real input (2px wide, opacity 0), so click the visible control around it.
+    const host = (await el.evaluateHandle(CLICK_HOST)).asElement() || el;
+    if (host !== el) live.push(host);
+    await clickEl(host, f, info, what);
+    const optFor = (v) => page.getByRole('option', { name: v }).or(page.getByText(v, { exact: true })).first();
+    const pick = (v, ms) => optFor(v).click({ timeout: ms }).then(() => true, () => false);
     for (const v of vals) {
-      const opt = page.getByRole('option', { name: v }).or(page.getByText(v, { exact: true })).first();
-      await opt.click({ timeout: Math.min(T, 2000) }).catch(() => { throw new Error(`${what} is not a <select> and no option "${v}" showed up after opening it.`); });
+      if (await pick(v, 1200)) continue;
+      // Only type when the focus is inside this control; never into some other field on the page.
+      if (await host.evaluate((h) => h.contains(document.activeElement) && document.activeElement !== h.ownerDocument.body).catch(() => false)) await page.keyboard.type(v);
+      if (await pick(v, 2000)) continue;
+      await clickEl(host, f, info, what).catch(() => {}); // the menu may have closed on its own
+      if (await pick(v, 1500)) continue;
+      const shown = await page.getByRole('option').allInnerTexts().catch(() => []);
+      throw new Error(`${what} is not a <select> and no option "${v}" showed up after opening it.${shown.length ? ` Options shown: ${shown.slice(0, 8).map((o) => `"${clip(o, 30)}"`).join(', ')}` : ''}`);
     }
     info.notes.push('custom dropdown');
     return;
@@ -554,6 +611,326 @@ const FIND = (q) => {
 
 const LINKS = () => [...document.querySelectorAll('a[href]')].map((a) => ({ text: (a.innerText || a.getAttribute('aria-label') || a.title || a.querySelector('img[alt]')?.alt || '').replace(/\s+/g, ' ').trim(), href: a.href }));
 
+// ---------------------------------------------------------------------------
+// Blockers: CAPTCHA, bot checks, one-time codes, login and sign-up forms. One cheap look inside
+// the page after open and after actions, so the agent learns about a wall in the same reply.
+// ---------------------------------------------------------------------------
+const BLOCKERS = () => {
+  const shown = (e) => {
+    try { if (!e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true })) return false; } catch {}
+    const r = e.getBoundingClientRect();
+    return r.width >= 20 && r.height >= 20;
+  };
+  const KIND = [[/recaptcha/i, 'recaptcha'], [/hcaptcha/i, 'hcaptcha'], [/challenges\.cloudflare\.com|turnstile|cloudflare security challenge/i, 'turnstile'],
+    [/arkoselabs|funcaptcha|arkose/i, 'arkose'], [/geetest/i, 'geetest'], [/captcha-delivery|datadome/i, 'datadome']];
+  const kindOf = (s) => (KIND.find(([re]) => re.test(s)) || [])[1];
+  for (const fr of document.querySelectorAll('iframe')) {
+    const src = fr.getAttribute('src') || '';
+    const k = kindOf(src) || kindOf(fr.title || '') || (fr.hasAttribute('data-hcaptcha-widget-id') ? 'hcaptcha' : '');
+    if (!k || /size=invisible/.test(src) || fr.closest('.grecaptcha-badge') || !shown(fr)) continue;
+    return { kind: 'captcha', detail: k, key: `captcha ${k}` };
+  }
+  for (const [sel, k] of [['.g-recaptcha:not([data-size=invisible])', 'recaptcha'], ['.h-captcha:not([data-size=invisible])', 'hcaptcha'], ['.cf-turnstile', 'turnstile'], ['#px-captcha', 'perimeterx'], ['.geetest_holder', 'geetest'], ['#FunCaptcha, [id^=arkose]', 'arkose']]) {
+    const e = document.querySelector(sel);
+    if (e && shown(e)) return { kind: 'captcha', detail: k, key: `captcha ${k}` };
+  }
+  // A widget container is on the page but its iframe has not rendered yet: worth one more look shortly.
+  const waiting = !!document.querySelector('.g-recaptcha:not([data-size=invisible]), .h-captcha:not([data-size=invisible]), .cf-turnstile, [data-sitekey]:not([data-size=invisible])');
+  const title = document.title || '';
+  if (/^(just a moment|attention required|checking your browser|one more step)/i.test(title) || document.querySelector('#challenge-running, #challenge-stage, #cf-challenge-running, form#challenge-form, [id^=cf-chl], .cf-browser-verification')) {
+    return { kind: 'bot', detail: 'cloudflare', key: 'bot cloudflare' };
+  }
+  const heads = [title, ...[...document.querySelectorAll('h1, h2, [role=heading]')].slice(0, 4).map((h) => h.innerText || '')].join(' | ');
+  if (/verify(ing)? (that )?you('| a)re (a )?(human|not a robot)|are you a robot|not a robot|prove you.re human|human verification/i.test(heads)) return { kind: 'bot', detail: 'verify you are human', key: 'bot human' };
+  const otp = document.querySelector('input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="totp" i], input[name*="2fa" i], input[name*="mfa" i], input[id*="otp" i], input[name*="verification_code" i], input[name*="verificationcode" i]');
+  if (otp && shown(otp)) return { kind: 'otp', key: 'otp' };
+  const pws = [...document.querySelectorAll('input[type=password]')].filter(shown);
+  if (pws.length) {
+    const ac = pws.map((p) => (p.autocomplete || '') + (p.name || '') + (p.id || '')).join(' ').toLowerCase();
+    if (pws.length > 1 && /current|old/.test(ac) && !/(create|register|signup|sign-up)/i.test(heads)) return null; // change-password page
+    const signup = pws.length > 1 || /new-password/.test(ac) || /sign ?up|register|create (an |your )?account|join /i.test(heads);
+    return { kind: signup ? 'signup' : 'login', key: signup ? 'signup' : 'login', waiting };
+  }
+  return waiting ? { kind: null, key: '', waiting } : null;
+};
+
+const HINT = {
+  captcha: (d) => `hint: CAPTCHA detected (${d}). Ask the user, then run: surf handoff "solve the captcha"`,
+  bot: (d) => `hint: bot check detected (${d}). It sometimes clears by itself, so try "surf wait 4000" once. If it stays, ask the user, then run: surf handoff "complete the check"`,
+  otp: () => 'hint: a verification code is requested. Ask the user for the code, or run: surf handoff "enter the code"',
+  login: () => 'hint: login page. If the user has an account here, run: surf handoff "sign in", or ask them for the login to use',
+  signup: () => 'hint: sign-up form. Use details the user gave you. If a CAPTCHA or email code comes up, run: surf handoff "finish the sign-up"',
+};
+const LAST_HINT = new WeakMap(); // page -> key of the blocker last reported, so a wall is announced once, not on every click
+
+async function hintFor(page) {
+  if (!page || page.isClosed()) return '';
+  let r = await race(page.evaluate(BLOCKERS), 300);
+  for (let i = 0; i < 6 && r?.waiting && r.kind !== 'captcha' && !page.isClosed(); i++) { // widget still loading
+    await sleep(250);
+    const again = await race(page.evaluate(BLOCKERS), 300);
+    if (again === undefined) break;
+    r = again;
+  }
+  if (r && !r.kind) r = null;
+  if (r === undefined) return ''; // mid-navigation or slow: say nothing, keep what we reported before
+  const key = r?.key || '';
+  if (key === (LAST_HINT.get(page) || '')) return '';
+  LAST_HINT.set(page, key);
+  return r ? HINT[r.kind](r.detail) : '';
+}
+
+// ---------------------------------------------------------------------------
+// Handoff: a person does one step in a visible window, then the agent carries on.
+// ---------------------------------------------------------------------------
+const restorable = (u) => /^(https?|file|ftp):/i.test(u);
+
+// In page: every form control that differs from its default, plus scroll. Hidden fields are skipped
+// except the CAPTCHA answer fields, so a solved CAPTCHA can ride along to the next page load.
+const FORM_CAPTURE = () => {
+  const out = [];
+  [...document.querySelectorAll('input,select,textarea')].forEach((e, i) => {
+    if (out.length >= 300) return;
+    const type = (e.type || '').toLowerCase();
+    if (['button', 'submit', 'reset', 'image', 'file'].includes(type)) return;
+    if (type === 'hidden' && !/^(g-recaptcha-response|h-captcha-response|cf-turnstile-response)$/.test(e.name)) return;
+    const hiddenAnswer = type === 'hidden';
+    const rec = { i, id: e.id || '', name: e.name || '', type: e.tagName === 'SELECT' ? 'select' : type, value: String(e.value ?? '').slice(0, 5000) };
+    if (type === 'checkbox' || type === 'radio') { if (e.checked !== e.defaultChecked) out.push({ ...rec, checked: e.checked }); }
+    else if (e.tagName === 'SELECT') { if ([...e.options].some((o) => o.selected !== o.defaultSelected)) out.push(rec); }
+    else if (hiddenAnswer ? e.value : e.value !== e.defaultValue) out.push(rec); // a hidden input's default follows its value
+  });
+  return { f: out, y: Math.round(scrollY) };
+};
+// In page: put captured values back. Returns what it could not place yet (the page may still be rendering).
+const FORM_APPLY = ({ f, y }) => {
+  const els = [...document.querySelectorAll('input,select,textarea')];
+  const left = [];
+  const kind = (e) => (e.tagName === 'SELECT' ? 'select' : (e.type || '').toLowerCase());
+  const fire = (e) => { e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); };
+  const setValue = (e, v) => {
+    const proto = e.tagName === 'SELECT' ? HTMLSelectElement.prototype : e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, v); // the native setter, so React-style inputs notice
+  };
+  for (const r of f) {
+    const same = (e) => e && kind(e) === r.type && (e.id || '') === r.id && (e.name || '') === r.name && (r.checked === undefined || e.value === r.value);
+    const e = same(els[r.i]) ? els[r.i] : els.find(same);
+    if (!e) { left.push(r); continue; }
+    if (r.checked !== undefined) { if (e.checked !== r.checked) { e.checked = r.checked; fire(e); } }
+    else if (e.value !== r.value) { setValue(e, r.value); fire(e); }
+  }
+  if (y && !left.length) scrollTo(0, y);
+  return left.length ? { f: left, y } : null;
+};
+// In page, once per poll: keep the banner up, look for text, and (every second or so) read the form values.
+const TICK = (banner, capture, arg) => {
+  if (arg.banner && !window.__surfBannerOff && window.top === window && !document.getElementById('__surf_handoff') && document.documentElement) banner(arg.banner);
+  const body = document.body;
+  return { vis: document.visibilityState === 'visible', hit: arg.text ? !!body && body.innerText.toLowerCase().includes(arg.text) : false, cap: arg.cap ? capture() : null };
+};
+// DOM calls only (no innerHTML, no <style>), so strict CSP and Trusted Types sites cannot block it.
+const BANNER = (msg) => {
+  const host = document.createElement('div');
+  host.id = '__surf_handoff';
+  host.setAttribute('style', 'all:initial;position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:min(680px,92vw)');
+  const root = host.attachShadow({ mode: 'open' });
+  const bar = document.createElement('div');
+  bar.setAttribute('style', 'font:600 14px/1.35 system-ui,Segoe UI,sans-serif;color:#fff;background:#1f2937;border:2px solid #facc15;border-radius:10px;padding:9px 12px;box-shadow:0 4px 18px rgba(0,0,0,.35);display:flex;gap:10px;align-items:center');
+  const t = document.createElement('span');
+  t.textContent = 'surf needs you: ' + msg;
+  const x = document.createElement('button');
+  x.textContent = '×';
+  x.setAttribute('style', 'all:unset;cursor:pointer;font:700 18px/1 system-ui,sans-serif;color:#facc15;padding:0 4px');
+  x.onclick = () => { host.remove(); window.__surfBannerOff = true; };
+  bar.append(t, x);
+  root.append(bar);
+  document.documentElement.append(host);
+};
+const inPage = (page, arg) => race(page.evaluate(`(${TICK})(${BANNER},${FORM_CAPTURE},${JSON.stringify(arg)})`), 800);
+
+// Glob like Playwright's: ** crosses slashes, * stays inside one segment. A plain word matches anywhere in the URL.
+function globTest(g) {
+  if (!/[*?]/.test(g) && !/^[a-z][a-z0-9+.-]*:/i.test(g)) return (u) => u.includes(g);
+  const re = new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\0').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\0/g, '.*') + '$');
+  return (u) => re.test(u) || re.test(u.split(/[?#]/)[0]);
+}
+
+// Stable CSS path for an element, so a "--gone @e3" target survives the window being reopened.
+const CSS_PATH = (e) => {
+  if (e.id && document.querySelectorAll('#' + CSS.escape(e.id)).length === 1) return '#' + CSS.escape(e.id);
+  const parts = [];
+  for (let n = e; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
+    if (n.id && document.querySelectorAll('#' + CSS.escape(n.id)).length === 1) { parts.unshift('#' + CSS.escape(n.id)); break; }
+    const same = n.parentElement ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName) : [n];
+    parts.unshift(n.tagName.toLowerCase() + (same.length > 1 ? `:nth-of-type(${same.indexOf(n) + 1})` : ''));
+  }
+  return parts.join(' > ');
+};
+
+// Chrome drops session cookies (the ones with no expiry date) whenever it quits, and most logins are
+// exactly that. So every headless/visible swap carries the cookie jar across by hand. While a window is
+// visible a timer keeps a fresh copy, for the case where the person closes it and Chrome takes the jar with it.
+const KEEP = { cookies: null, timer: null };
+function keepStart(s, cookies) {
+  KEEP.cookies = cookies;
+  if (KEEP.timer) return;
+  KEEP.timer = setInterval(async () => {
+    if (!s.headed || !s.context) return;
+    try { KEEP.cookies = await s.context.cookies(); } catch {}
+  }, 1000);
+  KEEP.timer.unref();
+}
+function keepStop() { clearInterval(KEEP.timer); KEEP.timer = null; KEEP.cookies = null; }
+
+async function addCookies(ctx, cookies) {
+  if (!cookies?.length) return;
+  try { await ctx.addCookies(cookies); } catch { for (const c of cookies) await ctx.addCookies([c]).catch(() => {}); }
+}
+
+// The person closed the window: Chrome came back headless without the session cookies. Put them back and reload.
+async function restoreKept(s) {
+  if (!KEEP.cookies || s.headed || !s.context) return;
+  const old = KEEP.cookies;
+  keepStop();
+  // Only what Chrome did not bring back itself: a newer cookie of the same name must not be overwritten by an older copy.
+  const key = (c) => `${c.name}|${c.domain}|${c.path}`;
+  const have = new Set((await race(s.context.cookies(), 1500) || []).map(key));
+  const jar = old.filter((c) => !have.has(key(c)));
+  await addCookies(s.context, jar);
+  if (jar.some((c) => !(c.expires > 0))) await Promise.all(s.pages().filter((p) => restorable(p.url())).map((p) => race(p.reload({ waitUntil: 'domcontentloaded', timeout: 8000 }), 8500)));
+}
+
+// Everything needed to rebuild the window: tabs, the one in front, form values, cookies.
+async function capture(s) {
+  const pages = s.pages();
+  const tabs = await Promise.all(pages.map(async (p) => {
+    const url = p.url();
+    const st = restorable(url) ? await inPage(p, { cap: true }) : null;
+    return { url, vis: !!st?.vis, form: st?.cap || null };
+  }));
+  let cur = tabs.findIndex((t) => t.vis);
+  if (cur < 0) cur = Math.max(0, pages.indexOf(s.current));
+  const cookies = (await race(s.context.cookies(), 1500)) || [];
+  return { tabs, cur, cookies };
+}
+
+async function reopen(s, st, headed) {
+  const list = st.tabs.map((t, i) => ({ ...t, i })).filter((t) => restorable(t.url));
+  if (!list.length) return;
+  const pages = [s.context.pages()[0]];
+  while (pages.length < list.length) pages.push(await s.context.newPage());
+  await Promise.all(pages.map(async (p, k) => {
+    await p.goto(list[k].url, { waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {});
+    let form = list[k].form;
+    for (let tries = 0; form && (form.f.length || form.y) && tries < 8; tries++) {
+      const left = await race(p.evaluate(FORM_APPLY, form), 1000);
+      if (!left) break; // placed everything, or the page is gone
+      form = left;
+      await sleep(250);
+    }
+  }));
+  const at = Math.max(0, list.findIndex((t) => t.i === st.cur));
+  s.current = pages[at];
+  if (headed) await s.current.bringToFront().catch(() => {});
+}
+
+// Swap headless <-> visible on the same profile with tabs, form values and session cookies intact.
+// st may be a second old when the window is already gone.
+async function swapMode(s, headed, st) {
+  if (s.launching) await s.launching.catch(() => {});
+  const job = (async () => {
+    await s.close();
+    await s.launch(headed, [], 0);
+    await addCookies(s.context, st.cookies);
+    await reopen(s, st, headed);
+  })();
+  s.launching = job.finally(() => { s.launching = null; });
+  await s.launching;
+  hookContext(s);
+  if (headed) keepStart(s, st.cookies); else keepStop();
+}
+
+// popup-closed lines nobody has been told about yet, for commands that do not go through act()
+function popupLines(s) {
+  const cut = Date.now() - 60000, out = [];
+  for (const e of events) if (e.kind === 'popupclosed' && !e.shown && e.t > cut) { e.shown = true; out.push(backLine(s, e)); }
+  return out;
+}
+
+// handoff [message] [--url glob] [--text str] [--gone target] [--timeout seconds]
+async function handoffRun(s, args, f) {
+  const val = (v) => (typeof v === 'string' && v ? v : null);
+  const wantUrl = val(f.url), wantText = val(f.text), wantGone = val(f.gone);
+  let limit = val(f.timeout) ? Number(f.timeout) : 600;
+  if (!(limit > 0)) throw new Error('--timeout is in seconds, for example --timeout 300');
+  if (limit >= 10000) limit /= 1000; // someone passed milliseconds
+  const urlOk = wantUrl ? globTest(wantUrl) : null;
+  const textLow = wantText ? wantText.toLowerCase() : null;
+  const doneBy = [wantUrl && `url ${wantUrl}`, wantText && `text "${wantText}"`, wantGone && `${wantGone} gone`].filter(Boolean);
+  const msg = (args.join(' ') || 'finish this step') + (doneBy.length ? '. This window hides by itself when you are done.' : '. Close this window when you are done.');
+
+  // A ref only lives in this page, so turn it into a selector that still works after the window is reopened.
+  let goneSel = wantGone;
+  if (wantGone && REF.test(wantGone)) {
+    const h = await target(s, wantGone, f);
+    goneSel = await h.evaluate(CSS_PATH);
+  }
+
+  const wasHeaded = s.headed;
+  const google = s.pages().some((p) => p.url().startsWith('https://accounts.google.com/'));
+  let st = await capture(s);
+  if (!wasHeaded) await swapMode(s, true, st);
+  else hookContext(s);
+  const t0 = Date.now(), deadline = t0 + limit * 1000;
+  let reason = null, seenGone = false, lastCap = 0;
+  try {
+    for (;;) {
+      if (!s.alive() || !s.context || !s.context.pages().length) { reason = 'done: window closed'; break; }
+      const pages = s.pages();
+      const due = Date.now() - lastCap >= 1000;
+      const ticks = await Promise.all(pages.map((p) => inPage(p, { banner: msg, text: textLow, cap: due })));
+      if (!s.alive() || !s.context) { reason = 'done: window closed'; break; }
+      if (due) {
+        lastCap = Date.now();
+        const cookies = (await race(s.context.cookies(), 1500)) || st.cookies;
+        const tabs = pages.map((p, i) => ({ url: p.url(), vis: !!ticks[i]?.vis, form: ticks[i]?.cap || null }));
+        let cur = tabs.findIndex((t) => t.vis);
+        if (cur < 0) cur = Math.max(0, pages.indexOf(s.current));
+        st = { tabs, cur, cookies };
+        keepStart(s, cookies);
+      }
+      const hitUrl = urlOk && pages.find((p) => urlOk(p.url()));
+      if (hitUrl) { reason = `done: url matched -> ${hitUrl.url()}`; break; }
+      if (textLow && ticks.some((t) => t?.hit)) { reason = `done: text appeared "${wantText}"`; break; }
+      if (goneSel) {
+        const here = (await Promise.all(pages.map((p) => race(p.locator(goneSel).first().isVisible(), 800)))).some(Boolean);
+        if (here) seenGone = true;
+        else if (seenGone) { reason = `done: ${wantGone} disappeared`; break; }
+      }
+      if (Date.now() >= deadline) { reason = `timeout after ${Math.round(limit)}s`; break; }
+      await sleep(250);
+    }
+  } finally {}
+
+  // Back to where we were. A window the person closed has no more state to read; use the last poll.
+  const open = s.alive() && s.context?.pages().length;
+  if (open) st = await capture(s);
+  if (!wasHeaded || !open) {
+    await swapMode(s, false, st);
+    const n = s.pages().length;
+    return `${reason}\nback to headless, tab ${tabNo(s, s.current)} of ${n} -> ${s.current.url()}${google ? '\nnote: Google refuses sign-in while surf is attached to the window. For Google accounts use "surf show" instead.' : ''}`;
+  }
+  await race(Promise.all(s.pages().map((p) => p.evaluate(() => document.getElementById('__surf_handoff')?.remove()))), 800);
+  return `${reason}\nwindow left open (it was open before), tab ${tabNo(s, s.current)} -> ${s.current.url()}`;
+}
+
+// While this runs, other clients queue behind it in the daemon (they wait, no error). s.handoff tells
+// anything that wants to know that a person is busy.
+async function handoff(s, args, f) {
+  s.handoff = { since: Date.now() };
+  try { return await handoffRun(s, args, f); } finally { s.handoff = null; }
+}
+
 export const commands = {
   async open(s, [url], f) {
     const t0 = Date.now();
@@ -567,14 +944,16 @@ export const commands = {
       if (!/Download is starting/.test(e.message)) throw new Error(oneLine(e));
       await until(() => events.some((x) => x.kind === 'download' && x.t >= t0), 2000);
     }
-    const extra = await eventLines(takeEvents(t0));
+    const extra = await eventLines(takeEvents(t0), s);
     const body = f.snap || f.diff ? await snapOf(page, f) : await brief(page);
-    return [body, ...extra].join('\n');
+    return [body, ...extra, await hintFor(page)].filter(Boolean).join('\n');
   },
 
   async snap(s, [sel], f) {
     const page = await s.page();
-    return snap.snapshot(page, { ...f, selector: sel });
+    const out = await snap.snapshot(page, { ...f, selector: sel });
+    const notes = popupLines(s), hint = await hintFor(page);
+    return typeof out === 'string' && (notes.length || hint) ? [...notes, out, hint].filter(Boolean).join('\n') : out;
   },
 
   async text(s, [sel], f) {
@@ -860,30 +1239,13 @@ export const commands = {
   },
 
   // wait 500 | wait <target> | --text "Done" | --url "**/x" | --load [state] | --gone <target> | --idle
-  async wait(s, [what], f) {
-    const page = await s.page();
-    const st = pst(page);
-    const to = f.timeout ? Number(f.timeout) : 15000;
-    // The Node client only knows some flags take a value; accept "--gone x" and "--gone=x" alike.
-    const gone = f.gone === true ? what : f.gone;
-    const load = f.load === true && /^(load|domcontentloaded|networkidle)$/.test(what || '') ? what : f.load;
-    const lost = (e, desc) => { throw /Timeout/.test(e.message) ? new Error(`timed out after ${sec(to)} waiting for ${desc}`) : new Error(oneLine(e)); };
-    if (gone) {
-      if (REF.test(gone)) {
-        const h = await snap.resolveRef(page, gone).catch(() => null); // already gone counts
-        if (h) await page.waitForFunction((e) => !e.isConnected || !e.checkVisibility(), h, { timeout: to }).catch((e) => lost(e, `${gone} to disappear`));
-      } else await page.locator(gone).first().waitFor({ state: 'hidden', timeout: to }).catch((e) => lost(e, `"${gone}" to disappear`));
-    } else if (f.idle || load === 'networkidle') await idle(st, to);
-    else if (f.text) await page.getByText(f.text).first().waitFor({ timeout: to }).catch((e) => lost(e, `text "${f.text}"`));
-    else if (f.url) await page.waitForURL(f.url, { timeout: to }).catch((e) => lost(e, `url ${f.url}`));
-    else if (load) await page.waitForLoadState(load === true ? 'load' : load, { timeout: to }).catch((e) => lost(e, `load state ${load}`));
-    else if (what && /^\d+$/.test(what)) await sleep(Number(what));
-    else if (what && REF.test(what)) {
-      const h = await target(s, what, { timeout: to });
-      await h.waitForElementState('visible', { timeout: to }).catch((e) => lost(e, `${what} to show`));
-    } else if (what) await page.locator(what).first().waitFor({ state: 'visible', timeout: to }).catch((e) => lost(e, `"${what}" to show`));
-    else await page.waitForLoadState('load', { timeout: to }).catch((e) => lost(e, 'page load'));
-    return f.snap || f.diff ? snapOf(page, f) : 'ok';
+  // The tab we were waiting on may be an OAuth popup that closes: retry once on wherever the session landed.
+  async wait(s, args, f) {
+    try { return await waitOnce(s, args, f); } catch (e) {
+      if (!/has been closed|Target closed|Target page/i.test(e.message)) throw e;
+      await sleep(80);
+      return waitOnce(s, args, f);
+    }
   },
 
   // Playwright's goBack never resolves when Chrome restores the page from its back/forward
@@ -955,7 +1317,7 @@ export const commands = {
       const title = await race(p.title().catch(() => ''), 300); // a hung background tab must not hang the list
       return `${p === s.current ? '*' : ' '} ${i + 1}  ${title || '(untitled)'}  ${p.url()}`;
     }));
-    return rows.join('\n');
+    return [...rows, ...popupLines(s)].join('\n');
   },
 
   // tab <n> | tab new [url] | tab close [n]
@@ -975,6 +1337,7 @@ export const commands = {
       const before = s.pages();
       const p = b !== undefined ? pick(b) : s.current;
       const i = before.indexOf(p), wasCurrent = p === s.current;
+      QUIET_CLOSE.add(p);
       await p.close({ runBeforeUnload: false });
       const rest = s.pages();
       // Choose the neighbour ourselves; s.page() would wait on a slow tab or relaunch.
@@ -989,24 +1352,41 @@ export const commands = {
   },
 
   // Open the same profile in a normal visible window, so a person can sign in.
+  // Uses plain Chrome with no debugging port when the session can (Google refuses sign-in while CDP is attached).
   async show(s) {
-    if (s.headed && s.browser?.isConnected()) return 'already visible';
-    await s.relaunch(true);
+    if (s.mode === 'person' || (s.headed && s.browser?.isConnected())) return 'already visible';
+    if (typeof s.openForPerson === 'function') {
+      // Nothing can read the jar once Chrome runs without a debugging port, so keep a copy for the way back.
+      if (s.browser?.isConnected()) keepStart(s, (await race(s.context.cookies(), 1500)) || []);
+      await s.openForPerson();
+    } else if (s.browser?.isConnected()) await swapMode(s, true, await capture(s)); // keeps tabs, form values and session cookies
+    else await s.relaunch(true);
     return 'visible window open on the surf profile. Sign in to anything, then run "surf hide" or just close the window.';
   },
 
   async hide(s) {
+    if (s.mode === 'person' && typeof s.closePerson === 'function') {
+      await s.closePerson();
+      await restoreKept(s);
+      return 'headless';
+    }
     if (!s.headed) return 'already headless';
-    await s.relaunch(false);
+    if (s.browser?.isConnected()) await swapMode(s, false, await capture(s));
+    else await s.relaunch(false);
     return 'headless';
   },
 
+  // For CAPTCHAs, 2FA codes, email links and anything else only a person can do.
+  async handoff(s, args, f) { return handoff(s, args, f); },
+
   async status(s) {
-    const up = !!s.browser?.isConnected();
+    const i = typeof s.info === 'function' ? s.info() : { label: s.browser?.isConnected() ? (s.headed ? 'visible' : 'headless') : 'not started', tabs: s.pages().length };
+    const up = i.mode === 'headless' || i.mode === 'visible';
     return [
-      `browser: ${up ? (s.headed ? 'visible' : 'headless') : 'not started'}`,
-      up ? `tabs: ${s.pages().length}` : null,
+      `browser: ${i.label}`,
+      up ? `tabs: ${i.tabs}` : null,
       up && s.current ? `current: ${s.current.url()}` : null,
+      i.pid ? `chrome pid: ${i.pid}, up ${i.uptimeSec}s${i.reattached ? ', reattached after a daemon restart' : ''}` : null,
       `home: ${HOME}`,
       `profile: ${PROFILE}`,
       `daemon pid: ${process.pid}`,
@@ -1020,6 +1400,33 @@ export const commands = {
 
 // Vision (marks, clickxy, at) and fast mode (fast) live in their own modules.
 Object.assign(commands, visionCommands, fastCommands);
+
+async function waitOnce(s, [what], f) {
+    const page = await s.page();
+    const st = pst(page);
+    const to = f.timeout ? Number(f.timeout) : 15000;
+    // The Node client only knows some flags take a value; accept "--gone x" and "--gone=x" alike.
+    const gone = f.gone === true ? what : f.gone;
+    const load = f.load === true && /^(load|domcontentloaded|networkidle)$/.test(what || '') ? what : f.load;
+    const lost = (e, desc) => { throw /Timeout/.test(e.message) ? new Error(`timed out after ${sec(to)} waiting for ${desc}`) : new Error(oneLine(e)); };
+    if (gone) {
+      if (REF.test(gone)) {
+        const h = await snap.resolveRef(page, gone).catch(() => null); // already gone counts
+        if (h) await page.waitForFunction((e) => !e.isConnected || !e.checkVisibility(), h, { timeout: to }).catch((e) => lost(e, `${gone} to disappear`));
+      } else await page.locator(gone).first().waitFor({ state: 'hidden', timeout: to }).catch((e) => lost(e, `"${gone}" to disappear`));
+    } else if (f.idle || load === 'networkidle') await idle(st, to);
+    else if (f.text) await page.getByText(f.text).first().waitFor({ timeout: to }).catch((e) => lost(e, `text "${f.text}"`));
+    else if (f.url) await page.waitForURL(f.url, { timeout: to }).catch((e) => lost(e, `url ${f.url}`));
+    else if (load) await page.waitForLoadState(load === true ? 'load' : load, { timeout: to }).catch((e) => lost(e, `load state ${load}`));
+    else if (what && /^\d+$/.test(what)) await sleep(Number(what));
+    else if (what && REF.test(what)) {
+      const h = await target(s, what, { timeout: to });
+      await h.waitForElementState('visible', { timeout: to }).catch((e) => lost(e, `${what} to show`));
+    } else if (what) await page.locator(what).first().waitFor({ state: 'visible', timeout: to }).catch((e) => lost(e, `"${what}" to show`));
+    else await page.waitForLoadState('load', { timeout: to }).catch((e) => lost(e, 'page load'));
+    const extra = popupLines(s);
+    return f.snap || f.diff ? [...extra, await snapOf(page, f)].join('\n') : ['ok', ...extra].join('\n');
+  }
 
 async function toggle(s, t, f, on) {
   return act(s, f, async (page, info) => {
@@ -1067,7 +1474,7 @@ export async function run(s, { cmd, args, flags }) {
   if (cmd === 'rightclick') flags.button = 'right';
   const fn = Object.hasOwn(commands, name) ? commands[name] : null;
   if (!fn) throw new Error(`unknown command "${cmd}". Run "surf help".`);
-  if (!NO_BROWSER.has(name)) { await s.ensure(); hookContext(s); }
+  if (!NO_BROWSER.has(name)) { await s.ensure(); hookContext(s); await restoreKept(s); }
   try {
     return await fn(s, args, flags);
   } finally {

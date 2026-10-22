@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Wall</title><h1>Almost there</h1>
+<form id="f" action="/done" method="get">
+  <label>Name <input id="name" name="name"></label>
+  <label>Plan <select id="plan" name="plan"><option value="a">A</option><option value="b">B</option></select></label>
+  <label><input type="checkbox" id="agree" name="agree"> I agree</label>
+  <input type="hidden" name="g-recaptcha-response" id="tok" value="">
+  <button type="submit">Continue</button>
+</form>
+<div id="widget">Please verify</div>
+<script>document.cookie = 'jar=cookie1; path=/'; </script>

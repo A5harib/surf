@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>App</title>
+<h1>My app</h1>
+<p id="status">Signed out</p>
+<button id="auto">Sign in with FakeAuth (auto)</button>
+<button id="manual">Sign in with FakeAuth (manual)</button>
+<script>
+  const prov = new URLSearchParams(location.search).get('prov');
+  const open = (mode) => window.open(prov + '/auth.html?mode=' + mode + '&origin=' + encodeURIComponent(location.origin), 'auth', 'width=480,height=600');
+  document.getElementById('auto').onclick = () => open('auto');
+  document.getElementById('manual').onclick = () => open('manual');
+  addEventListener('message', (e) => { if (e.data && e.data.token) document.getElementById('status').textContent = 'Signed in as ' + e.data.user; });
+</script>

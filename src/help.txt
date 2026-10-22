@@ -43,8 +43,34 @@ BROWSER
   surf back | forward | reload | url | title
   surf tabs | tab <n> | tab new [url] | tab close [n]      tabs count from 1
   surf show / hide                 visible window to sign in / back to headless
+  surf handoff [message] [--url glob] [--text s] [--gone target] [--timeout s]
+                                   a person does one step in a visible window, you wait
   surf status | stop
   surf batch "open x.com ;; snap"  many commands, one call (or pipe lines on stdin)
+
+SIGN-IN WALLS AND HANDOFF
+  CAPTCHA, 2FA code, email link, passkey, "verify you are human": ask the user, then run
+    surf handoff "solve the captcha and press Sign up" --url "**/welcome"
+  It reopens your tabs in a visible window with a banner, waits, then goes back to headless.
+  It is done when --url matches, --text appears, --gone disappears, the person closes the
+  window, or --timeout seconds pass (default 600). It prints which one: done: url matched -> ...
+  Tabs, typed form values, scroll and session cookies come back with you. The page reloads, so
+  ask the person to press the final button too, and pass --url or --text for the success page.
+  Google refuses sign-in while surf is attached, so for Google accounts use surf show instead.
+  Other commands wait until the handoff ends. Give your shell a long timeout or run it in the background.
+  After open and after actions surf adds one hint line when it sees a wall:
+    hint: CAPTCHA detected (recaptcha) | bot check detected | login page | sign-up form
+          | a verification code is requested
+  Each hint shows once per wall, not on every click.
+  OAuth popups ("Sign in with Google") become the current tab. When the popup closes you get
+    popup closed, back to tab 1 -> https://app.example/dashboard
+
+PROFILES (each is a separate Chrome with its own logins; several can run at once)
+  surf profile                     list profiles, * marks the one in use
+  surf profile use <name>          make it the default for every call
+  surf profile new <name> [--from <name>]   create, optionally copying logins
+  surf profile rename <a> <b> | rm <name> --yes | path [name]
+  --profile <name>                 on any command, use that profile once
 
 SETUP AND AGENTS
   surf setup                       write surf instructions into every installed agent's global config
