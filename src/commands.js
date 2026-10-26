@@ -312,9 +312,13 @@ async function settled(s) {
 // After a page opens: DOMContentLoaded has fired, but a single-page app is often still showing "loading" and
 // fetching its first data. Give fetch/XHR that started with the page a moment to land, then let the DOM go quiet.
 // Costs one short quiet window on a static page; a page that never settles is released after ~2s.
+// A document with nothing that can run (no script, frame, plugin, inline handler or meta refresh) is done changing
+// once parsed, so it skips the quiet window. Returns that first look (READY) when it still holds, for title and walls.
 async function usable(page, st) {
-  if (page.isClosed()) return;
+  if (page.isClosed()) return null;
   const fresh = () => st.inflight.size > 0;
+  const pre = await race(page.evaluate(`(${READY})(${BLOCKERS})`), 900);
+  if (pre?.still && !pre.splash && !fresh()) return pre;
   await race(page.evaluate(QUIET, [60, 400]), 900);
   if (fresh()) {
     await until(() => !fresh(), 1800);
@@ -326,7 +330,18 @@ async function usable(page, st) {
     if (!await race(page.evaluate(SPLASH), 500)) break;
     await sleep(200);
   }
+  return null;
 }
+// In page, right after DOMContentLoaded: can anything still change this document, is it a splash, title, walls.
+const READY = (blockers) => {
+  const t = (document.body && document.body.innerText) || '';
+  return {
+    still: !document.querySelector('script, iframe, frame, object, embed, meta[http-equiv="refresh" i], [onload], [onpageshow], [onerror], [onfocus], [onanimationend], [ontransitionend]'),
+    splash: t.trim().length < 400 && /\bloading\b|please wait|just a moment|checking your browser/i.test(t),
+    title: document.title,
+    b: blockers(),
+  };
+};
 const SPLASH = () => {
   const t = (document.body && document.body.innerText) || '';
   return t.trim().length < 400 && /\bloading\b|please wait|just a moment|checking your browser/i.test(t);
@@ -588,37 +603,42 @@ async function fillEl(page, el, text, f, info, what) {
 }
 
 // ---------------------------------------------------------------------------
-// Scrolling. Everything below takes the scrolling element itself (the page is
-// document.scrollingElement), so page and panel scrolls share one code path.
+// Scrolling. One self-contained function in the page: it picks the scrolling element (the page is
+// document.scrollingElement; a target means its nearest scrollable ancestor; a page with nothing to scroll
+// falls back to the panel under the viewport center), so page and panel scrolls share one code path.
+// Without mode it only measures the element the last scroll used.
 // ---------------------------------------------------------------------------
-const SCROLLABLE = (e, axis) => {
-  const on = (n) => { const ov = axis === 'x' ? getComputedStyle(n).overflowX : getComputedStyle(n).overflowY; return /auto|scroll|overlay/.test(ov) && (axis === 'x' ? n.scrollWidth > n.clientWidth : n.scrollHeight > n.clientHeight); };
-  for (let n = e; n && n !== document.body && n !== document.documentElement; n = n.parentElement) if (on(n)) return n;
-  return null;
-};
-// Apps with overflow:hidden on the body scroll an inner panel; find the one under the viewport center.
-const CENTER_SCROLLABLE = (axis) => {
-  const on = (n) => { const ov = axis === 'x' ? getComputedStyle(n).overflowX : getComputedStyle(n).overflowY; return /auto|scroll|overlay/.test(ov) && (axis === 'x' ? n.scrollWidth > n.clientWidth : n.scrollHeight > n.clientHeight); };
-  for (let n = document.elementFromPoint(innerWidth / 2, innerHeight / 2); n && n !== document.body && n !== document.documentElement; n = n.parentElement) if (on(n)) return n;
-  return null;
-};
-const PAGE_SCROLLER = () => document.scrollingElement || document.documentElement;
-const MEASURE = (e, axis) => {
+const SCROLL_RUN = async ({ el, axis, mode, px, sign }) => {
+  const K = Symbol.for('surf.q'), S = Symbol.for('surf.scroller');
+  let q = window[K];
+  if (!q) { q = window[K] = { n: 0, t: 0 }; new MutationObserver(() => { q.n++; q.t = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
   const x = axis === 'x';
-  const page = e === (document.scrollingElement || document.documentElement);
-  return {
+  const root = document.scrollingElement || document.documentElement;
+  const on = (n) => { const ov = x ? getComputedStyle(n).overflowX : getComputedStyle(n).overflowY; return /auto|scroll|overlay/.test(ov) && (x ? n.scrollWidth > n.clientWidth : n.scrollHeight > n.clientHeight); };
+  const up = (n) => { for (; n && n !== document.body && n !== document.documentElement; n = n.parentElement) if (on(n)) return n; return null; };
+  const measure = (e) => ({
     pos: Math.round(x ? e.scrollLeft : e.scrollTop),
     max: Math.max(0, Math.round(x ? e.scrollWidth - e.clientWidth : e.scrollHeight - e.clientHeight)),
     view: x ? e.clientWidth : e.clientHeight,
-    d: page ? 'page' : `${e.tagName.toLowerCase()}${e.id ? '#' + e.id : ''}`,
-  };
-};
-const SCROLL_TO = (e, { axis, mode, px }) => {
-  const x = axis === 'x';
+    d: e === root ? 'page' : `${e.tagName.toLowerCase()}${e.id ? '#' + e.id : ''}`,
+  });
+  if (!mode) { const e = window[S] && window[S].isConnected ? window[S] : root; return { m1: measure(e) }; }
+  let e = el ? up(el) : root;
+  if (!e) return { none: true };
+  let m0 = measure(e);
+  if (!el && m0.max === 0) { // apps with overflow:hidden on the body scroll an inner panel
+    const c = up(document.elementFromPoint(innerWidth / 2, innerHeight / 2));
+    if (c) { e = c; m0 = measure(e); }
+  }
+  window[S] = e;
+  const n0 = q.n;
   const max = x ? e.scrollWidth - e.clientWidth : e.scrollHeight - e.clientHeight;
-  const cur = x ? e.scrollLeft : e.scrollTop;
-  const to = mode === 'start' ? 0 : mode === 'end' ? max : cur + px;
+  const to = mode === 'start' ? 0 : mode === 'end' ? max : m0.pos + (px ?? Math.round(m0.view * 0.8) * sign);
   e.scrollTo({ [x ? 'left' : 'top']: Math.max(0, Math.min(max, to)), behavior: 'instant' }); // instant: scroll-behavior:smooth would animate
+  // Scroll events and IntersectionObserver callbacks run with the next frame (16ms cap: rAF stalls in a background tab).
+  await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 16); });
+  await new Promise((r) => setTimeout(r, 0));
+  return { m0, m1: measure(e), moved: q.n !== n0 };
 };
 
 // ---------------------------------------------------------------------------
@@ -649,8 +669,8 @@ const fmt = (v) => {
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
-async function brief(page) {
-  return `${await page.title() || '(untitled)'}\n${shortUrl(page.url())}`;
+async function brief(page, pre) {
+  return `${(pre ? pre.title : await page.title()) || '(untitled)'}\n${shortUrl(page.url())}`;
 }
 
 const fmtCookie = (c) => `${c.name}=${clip(c.value, 60)}  ${c.domain}${c.path}${c.httpOnly ? ' httpOnly' : ''}${c.secure ? ' secure' : ''}${c.sameSite && c.sameSite !== 'None' ? ' ' + c.sameSite : ''}  ${c.expires > 0 ? 'expires ' + new Date(c.expires * 1000).toISOString().slice(0, 10) : 'session'}`;
@@ -758,14 +778,15 @@ const HINT = {
 const LAST_HINT = new WeakMap(); // page -> key of the blocker last reported, so a wall is announced once, not on every click
 
 // Wall hint plus any FedCM sign-in dialog nobody has been told about (src/fedcm.js).
-async function hintFor(page, s) {
+// pre: a BLOCKERS result this command already took (usable's first look), which saves the round trip.
+async function hintFor(page, s, pre) {
   const fed = s ? await fedcm.lines([page, ...s.pages()].filter((p) => p && !p.isClosed())) : [];
-  return [...fed, await wallHint(page)].filter(Boolean).join('\n');
+  return [...fed, await wallHint(page, pre)].filter(Boolean).join('\n');
 }
 
-async function wallHint(page) {
+async function wallHint(page, pre) {
   if (!page || page.isClosed()) return '';
-  let r = await race(page.evaluate(BLOCKERS), 300);
+  let r = pre && 'b' in pre ? pre.b : await race(page.evaluate(BLOCKERS), 300);
   for (let i = 0; i < 6 && r?.waiting && r.kind !== 'captcha' && !page.isClosed(); i++) { // widget still loading
     await sleep(250);
     const again = await race(page.evaluate(BLOCKERS), 300);
@@ -1045,10 +1066,10 @@ export const commands = {
       if (!/Download is starting/.test(e.message)) throw new Error(oneLine(e));
       await until(() => events.some((x) => x.kind === 'download' && x.t >= t0), 2000);
     }
-    await usable(page, pst(page));
+    const pre = await usable(page, pst(page));
     const extra = await eventLines(takeEvents(t0, s), s);
-    const body = f.snap || f.diff ? await snapOf(page, f) : await brief(page);
-    return [body, ...extra, await hintFor(page, s)].filter(Boolean).join('\n');
+    const body = f.snap || f.diff ? await snapOf(page, f) : await brief(page, pre);
+    return [body, ...extra, await hintFor(page, s, pre)].filter(Boolean).join('\n');
   },
 
   async snap(s, [sel], f) {
@@ -1238,24 +1259,24 @@ export const commands = {
       return `${t} in view`;
     }
     const axis = dir === 'left' || dir === 'right' ? 'x' : 'y';
-    let el;
-    if (t) {
-      el = (await (await target(s, t, f)).evaluateHandle(SCROLLABLE, axis)).asElement();
-      if (!el) throw new Error(`${t} is not scrollable and has no scrollable parent. Point at the list or panel itself.`);
-    } else el = (await page.evaluateHandle(PAGE_SCROLLER)).asElement();
-    live.push(el);
-    const measure = () => el.evaluate(MEASURE, axis);
-    let m0 = await measure();
-    if (!t && m0.max === 0) {
-      const c = (await page.evaluateHandle(CENTER_SCROLLABLE, axis)).asElement();
-      if (c) { el = c; live.push(c); m0 = await measure(); }
-    }
-    const px = (args[1] ? Number(args[1]) : Math.round(m0.view * 0.8)) * (dir === 'up' || dir === 'left' ? -1 : 1);
     const mode = dir === 'top' ? 'start' : dir === 'bottom' ? 'end' : 'by';
-    const mark = st.navCount;
-    await el.evaluate(SCROLL_TO, { axis, mode, px });
-    await settle(page, st, mark, 60, 250);
-    let m1 = await measure();
+    const sign = dir === 'up' || dir === 'left' ? -1 : 1;
+    const px = args[1] ? Number(args[1]) * sign : null;
+    const mark = st.navCount, hanging = new Set(st.inflight);
+    // One evaluate: pick the scroller, measure, scroll, give scroll handlers and lazy loaders one frame, measure again.
+    const el = t ? await target(s, t, f) : null;
+    const r = await page.evaluate(SCROLL_RUN, { el, axis, mode, px, sign }).catch(fail(t || 'page', T));
+    if (r.none) throw new Error(`${t} is not scrollable and has no scrollable parent. Point at the list or panel itself.`);
+    const m0 = r.m0;
+    // What the scroll set off: a fetch for more rows, a render, or (rarely) a navigation. The reply reports growth, so
+    // wait for those here. Nothing moved: the quiet window runs after the reply, before the next command reads the page.
+    const fresh = () => [...st.inflight].some((q) => !hanging.has(q));
+    const busy = st.navCount !== mark || st.navPending > 0 || fresh() || r.moved;
+    if (busy) await settle(page, st, mark, 40, 250, hanging);
+    else if (f.snap || f.diff) await fast.quietAfter(page);
+    else defer(page, fast.quietAfter(page));
+    const measure = async () => (await page.evaluate(SCROLL_RUN, { axis })).m1;
+    let m1 = busy ? await measure() : r.m1;
     const forward = dir === 'down' || dir === 'right' || dir === 'bottom';
     // At the end, lazy loaders need a moment to fetch. A short window that exits early once the content grows.
     if (forward && m1.pos >= m1.max - 1) for (let i = 0; i < 5 && m1.max <= m0.max; i++) { await sleep(100); m1 = await measure(); }
@@ -1382,8 +1403,7 @@ export const commands = {
   async reload(s, a, f) {
     const p = await s.page();
     await p.reload({ waitUntil: f.wait || 'domcontentloaded', timeout: f.timeout ? Number(f.timeout) : 30000 });
-    await usable(p, pst(p));
-    return brief(p);
+    return brief(p, await usable(p, pst(p)));
   },
   async url(s) { return (await s.page()).url(); },
   async title(s) { return (await s.page()).title(); },
