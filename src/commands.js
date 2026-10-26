@@ -367,7 +367,7 @@ async function act(s, f, fn) {
   let page = await s.page();
   const st = pst(page);
   const t0 = Date.now(), mark = st.navCount, docs = st.docLoads, before = page.url();
-  const info = { notes: [], download: false, fast: null };
+  const info = { notes: [], download: false, fast: null, idle: false }; // idle: the action did nothing, no settle
   const hanging = new Set(st.inflight);
   await fn(page, info);
 
@@ -380,7 +380,7 @@ async function act(s, f, fn) {
       rest = a.rest;
       if (a.look !== undefined) look = { b: a.look };
       if (a.popup && !popup()) await until(popup, 2000); // a new tab exists; Playwright's 'page' event is a few ms behind
-    } else await settle(page, st, mark, 50, 250, hanging);
+    } else if (!info.idle) await settle(page, st, mark, 50, 250, hanging);
   }
   // A snapshot in this reply must see the settled page.
   if (rest && (f.snap || f.diff)) { await rest; rest = null; }
@@ -1140,10 +1140,11 @@ export const commands = {
 
   async click(s, [t], f) {
     return act(s, f, async (page, info) => {
-      // Plain left click on a ref or CSS selector: one evaluate plus CDP mouse events. Anything unusual (covered, animating,
-      // hidden, inside a frame, a Playwright selector engine) returns { fb } and takes the Playwright path below, unchanged.
-      if (!f.double && (!f.button || f.button === 'left')) {
-        const r = await fast.click(page, t, pst(page));
+      // Left, right or double click on a ref or CSS selector: one evaluate plus CDP mouse events. Anything unusual (covered,
+      // animating, hidden, inside a frame, a Playwright selector engine) returns { fb } and takes the Playwright path below, unchanged.
+      const kind = f.double ? (!f.button || f.button === 'left' ? 'double' : null) : !f.button || f.button === 'left' ? 'left' : f.button === 'right' ? 'right' : null;
+      if (kind) {
+        const r = await fast.click(page, t, pst(page), kind);
         if (r.done) { info.fast = r; if (r.download) info.download = true; return; }
       }
       const el = await target(s, t, f);
@@ -1200,7 +1201,12 @@ export const commands = {
   async uncheck(s, [t], f) { return toggle(s, t, f, false); },
 
   async hover(s, [t], f) {
-    return act(s, f, async () => { const T = timeout(f); await (await target(s, t, f)).hover({ timeout: T }).catch(fail(t, T)); });
+    return act(s, f, async (page, info) => {
+      const r = await fast.click(page, t, pst(page), 'hover'); // one evaluate and a mouseMoved, else Playwright's hover
+      if (r.done) { info.fast = r; return; }
+      const T = timeout(f);
+      await (await target(s, t, f)).hover({ timeout: T }).catch(fail(t, T));
+    });
   },
 
   async focus(s, [t], f) {
@@ -1614,6 +1620,13 @@ async function waitOnce(s, [what], f) {
 async function toggle(s, t, f, on) {
   return act(s, f, async (page, info) => {
     const T = timeout(f);
+    // A visible, uncovered checkbox or radio: the fast click. Styled ones and role=checkbox go through Playwright below.
+    const r = await fast.click(page, t, pst(page), on ? 'check' : 'uncheck');
+    if (r.done) {
+      if (r.unchanged) throw new Error(`${t}: clicking it did not change its state (the page may block it).`);
+      if (r.noop) info.idle = true; else info.fast = r;
+      return;
+    }
     const el = await target(s, t, f);
     try { await (on ? el.check({ timeout: T }) : el.uncheck({ timeout: T })); }
     catch (e) {

@@ -30,7 +30,7 @@ const race = (p, ms) => { let t; return Promise.race([Promise.resolve(p).catch((
 
 // ---- in page ---------------------------------------------------------------------------------
 
-// Resolve + checks. mode 'click' or 'fill'. Returns { fb } to fall back or { x, y, n0, ... } to go.
+// Resolve + checks. mode 'click', 'check', 'uncheck' or 'fill'. Returns { fb } to fall back or { x, y, n0, ... } to go.
 const PRE = ([id, sel, mode, text]) => {
   const K = Symbol.for('surf.q');
   let q = window[K];
@@ -41,6 +41,11 @@ const PRE = ([id, sel, mode, text]) => {
   if (!e || !e.isConnected) return { fb: 'gone' };
   if (e.ownerDocument !== document) return { fb: 'frame' };
   if (e.disabled || e.closest('fieldset:disabled') || e.getAttribute('aria-disabled') === 'true') return { fb: 'disabled' };
+  if (mode === 'check' || mode === 'uncheck') {
+    // Only a real checkbox or radio; styled ones and role=checkbox go the Playwright way. Unchecking a radio is its error.
+    if (e.tagName !== 'INPUT' || !/^(checkbox|radio)$/.test(e.type) || (e.type === 'radio' && mode === 'uncheck')) return { fb: 'kind' };
+    if (e.checked === (mode === 'check')) return { noop: true };
+  }
   const cs = getComputedStyle(e);
   if (cs.visibility === 'hidden' || cs.display === 'none') return { fb: 'hidden' };
   let r = e.getBoundingClientRect();
@@ -150,21 +155,31 @@ const fastTarget = (t) => {
   return [null, t];
 };
 
-// Returns { fb } (nothing was done, use the old path) or { done: true, ctx, moved, download }.
-export async function click(page, t, nav) {
+// kind: 'left' | 'right' | 'double' | 'hover' | 'check' | 'uncheck'. Returns { fb } (nothing was done, use the old
+// path) or { done: true, ctx, n0, ... }. check/uncheck on a box already in that state does nothing ({ done, noop }).
+export async function click(page, t, nav, kind = 'left') {
   const tgt = fastTarget(t);
   if (!tgt) return { fb: 'engine' };
   const ctx = await begin(page, nav);
-  const r = await page.evaluate(PRE, [tgt[0], tgt[1], 'click']);
+  const box = kind === 'check' || kind === 'uncheck';
+  const r = await page.evaluate(PRE, [tgt[0], tgt[1], box ? kind : 'click']);
   if (r.fb) return r;
+  if (r.noop) return { done: true, noop: true };
   const c = ctx.h.c, { x, y } = r;
-  await Promise.all([
-    c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
-    c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 }),
-    c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }),
-  ]);
-  return { done: true, ctx, n0: r.n0, t0: r.t0, download: r.download, wait: true };
+  const ev = (type, button, buttons, clickCount) => c.send('Input.dispatchMouseEvent', { type, x, y, button, buttons, clickCount });
+  const seq = [c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })];
+  if (kind === 'right') seq.push(ev('mousePressed', 'right', 2, 1), ev('mouseReleased', 'right', 0, 1));
+  else if (kind !== 'hover') seq.push(ev('mousePressed', 'left', 1, 1), ev('mouseReleased', 'left', 0, 1));
+  if (kind === 'double') seq.push(ev('mousePressed', 'left', 1, 2), ev('mouseReleased', 'left', 0, 2));
+  await Promise.all(seq); // pipelined: CDP keeps order per session
+  // A click that did not toggle the box (the page cancelled it) is an error, as with Playwright's check().
+  if (box && await page.evaluate(STATE_OF, [tgt[0], tgt[1]]).catch(() => null) !== (kind === 'check')) return { done: true, ctx, n0: r.n0, t0: r.t0, wait: true, unchanged: true };
+  return { done: true, ctx, n0: r.n0, t0: r.t0, download: kind === 'left' && r.download, wait: true };
 }
+const STATE_OF = ([id, sel]) => {
+  const e = id ? window[Symbol.for('surf.state')]?.refs.get(id) : document.querySelector(sel);
+  return e ? e.checked : null;
+};
 
 export async function fill(page, t, text, nav) {
   const tgt = fastTarget(t);

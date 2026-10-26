@@ -225,6 +225,8 @@ try {
   await test('check, uncheck, hover, dblclick, rightclick, focus, press', async () => {
     must(await S('check #chk'));
     eq(await ev('document.getElementById("chk").checked'), 'true');
+    must(await S('check #chk')); // already checked: stays checked
+    eq(await ev('document.getElementById("chk").checked'), 'true');
     must(await S('uncheck #chk'));
     eq(await ev('document.getElementById("chk").checked'), 'false');
     must(await S('hover #hov'));
