@@ -1,4 +1,4 @@
-// Prototype of the fast action path. In the patch this file becomes src/fastact.js.
+// The fast action path.
 //
 // Idea: Playwright's click() and fill() spend their time on things an agent does not need on every call:
 // a stability check over two animation frames (~30ms), scrollIntoViewIfNeeded, a hit-target retry loop,
@@ -18,9 +18,11 @@
 //    evaluate result, so anything the click started synchronously is already counted when it returns.
 //  * Target.targetCreated (browser session) is counted the same way: a popup is known to exist even
 //    though Playwright's 'page' event is still ~20ms away.
-//  * clicks then give the page one short window (20ms, repeated while the DOM keeps changing, cap 250)
-//    for setTimeout(0)/rAF/microtask follow-ups. fill/type give none: their effects are synchronous.
-//  * navigation, in-flight fetch/XHR or a lost context hand over to the existing settle() unchanged.
+//  * clicks with no navigation announced then wait one animation frame and a setTimeout(0), so timers and rAF
+//    callbacks the click scheduled have started (a navigation, a popup, a fetch). A fetch the click started is
+//    awaited before the reply: its response may navigate. A navigation is awaited to its commit and DOMContentLoaded.
+//  * the rest (the DOM going quiet for 20ms, a new document's quiet window, fill's autocomplete fetch) runs after the
+//    reply as the page's pending settle. commands.js makes the next command on that page wait for it.
 //  * snap (and any read command) should call quiet() first: it is one evaluate and returns at once if
 //    nothing mutated in the last 40ms, so a snapshot never shows a half-rendered result.
 

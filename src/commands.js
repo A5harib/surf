@@ -1645,7 +1645,9 @@ async function history(s, delta) {
   const mark = st.navCount, before = page.url();
   await page.evaluate((d) => history.go(d), delta).catch(() => {});
   if (!await until(() => st.navCount !== mark || page.url() !== before, 2500)) return `${delta < 0 ? 'no earlier' : 'no later'} page in history`;
-  await settle(page, st, mark);
+  // Reply at the commit and DOMContentLoaded (or a back/forward cache restore); the quiet window runs as the pending settle.
+  await fast.navCommit(page, st, mark);
+  defer(page, fast.settleNav(page, st).catch(() => {}));
   return brief(page);
 }
 
