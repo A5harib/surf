@@ -16,6 +16,11 @@ import { SHOTS, HOME, PROFILE } from './paths.js';
 const optional = (f) => import(f).catch(() => ({}));
 const { visionCommands } = await optional('./vision.js');
 const { fastCommands, reapplyFastMode, fastReady } = await optional('./fast.js');
+// Feature modules, each owns its file and exports one handler map.
+const { netCommands } = await optional('./net.js');
+const { stateCommands } = await optional('./state.js');
+const { emulateCommands } = await optional('./emulate.js');
+const { readCommands } = await optional('./reads.js');
 
 // @e3, e3, @f1e3 (element 3 inside frame 1)
 const REF = /^@?(f\d+)?e\d+$/;
@@ -1520,7 +1525,7 @@ export const commands = {
 };
 
 // Vision (marks, clickxy, at) and fast mode (fast) live in their own modules.
-Object.assign(commands, visionCommands, fastCommands);
+Object.assign(commands, visionCommands, fastCommands, netCommands, stateCommands, emulateCommands, readCommands);
 
 async function waitOnce(s, [what], f) {
     const page = await s.page();
