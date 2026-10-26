@@ -359,6 +359,22 @@ try {
     has(errOf(await S('wait --gone #count-btn --timeout 500')), 'timed out after 0.5s');
   });
 
+  await test('wait --fn polls a JS expression until truthy', async () => {
+    must(await S(['open', U('/actions.html')]));
+    must(await S(['eval', 'setTimeout(() => { window.__late = 7 }, 250); 1']));
+    eq(must(await S(['wait', '--fn', 'window.__late === 7'])), 'ok');
+    has(errOf(await S(['wait', '--fn', 'window.__never', '--timeout', '400'])), 'timed out after 0.4s');
+    has(errOf(await S(['wait', '--fn'])), 'missing expression');
+  });
+
+  await test('a pending settle finishes before the next read', async () => {
+    // The click replies before its quiet window; the snap right after must still see the rendered result.
+    must(await S(['open', U('/actions.html')]));
+    const r = await S(['batch', 'eval "document.body.addEventListener(\'click\', () => setTimeout(() => { const p = document.createElement(\'p\'); p.textContent = \'late render\'; document.body.append(p); }, 30)); 1" ;; click #count-btn ;; snap']);
+    if (!r.ok) throw new Error(JSON.stringify(r.results));
+    has(r.results[2].out, 'late render');
+  });
+
   await test('drag: HTML5 drop and pointer slider', async () => {
     must(await S(['open', U('/drag.html')]));
     must(await S('drag #src #dst'));

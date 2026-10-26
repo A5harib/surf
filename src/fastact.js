@@ -53,7 +53,7 @@ const PRE = ([id, sel, mode, text]) => {
     e.focus();
     if (document.activeElement !== e) return { fb: 'focus' };
     e.select();
-    return { ok: true, n0: q.n };
+    return { ok: true, n0: q.n, t0: performance.now() };
   }
   // Running animations/transitions on the element or an ancestor mean it may be moving: let Playwright wait for it.
   if (e.getAnimations) for (let n = e, i = 0; n && i < 8; n = n.parentElement, i++) if (n.getAnimations().some((a) => a.playState === 'running')) return { fb: 'animating' };
@@ -62,19 +62,21 @@ const PRE = ([id, sel, mode, text]) => {
   let t = document.elementFromPoint(x, y);
   while (t && t.shadowRoot && t.shadowRoot.elementFromPoint) { const u = t.shadowRoot.elementFromPoint(x, y); if (!u || u === t) break; t = u; }
   if (!t || (t !== e && !e.contains(t) && !t.contains(e))) return { fb: 'covered' };
-  return { x, y, n0: q.n, download: !!e.closest('a[download]') };
+  return { x, y, n0: q.n, t0: performance.now(), download: !!e.closest('a[download]') };
 };
 
-// After the action: give the page one quiet window when asked. Returns whether the DOM moved at all.
+// After the action: when asked, wait until the DOM has been still for `quiet` ms, counted from the later of the last
+// mutation and `since` (the action's own time in the page), so time the reply already spent counts. Returns whether the DOM moved.
 // frame: first let one animation frame (or 16ms, rAF stalls in a background tab) and a setTimeout(0) pass, so
 // follow-ups the action scheduled (a timer that navigates, a window.open in rAF) have started before we report.
-const POST = async ([n0, quiet, cap, wait, frame]) => {
+const POST = async ([n0, quiet, cap, wait, frame, since = 0]) => {
   const q = window[Symbol.for('surf.q')];
   if (frame) { await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 16); }); await new Promise((r) => setTimeout(r, 0)); }
   if (!q) return { moved: true };
   if (wait) {
     const t0 = performance.now();
-    for (;;) { const a = q.n; await new Promise((r) => setTimeout(r, quiet)); if (q.n === a || performance.now() - t0 > cap) break; }
+    if (since < 0) since = t0; // -1: the window starts now
+    for (let left; (left = quiet - (performance.now() - Math.max(q.t, since))) > 0 && performance.now() - t0 < cap;) await new Promise((r) => setTimeout(r, left + 1));
   }
   return { moved: q.n !== n0 };
 };
@@ -161,7 +163,7 @@ export async function click(page, t, nav) {
     c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 }),
     c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }),
   ]);
-  return { done: true, ctx, n0: r.n0, download: r.download, wait: true };
+  return { done: true, ctx, n0: r.n0, t0: r.t0, download: r.download, wait: true };
 }
 
 export async function fill(page, t, text, nav) {
@@ -171,7 +173,7 @@ export async function fill(page, t, text, nav) {
   const r = await page.evaluate(PRE, [tgt[0], tgt[1], 'fill', text]);
   if (r.fb) return r;
   await ctx.h.c.send('Input.insertText', { text });
-  return { done: true, ctx, n0: r.n0, wait: false };
+  return { done: true, ctx, n0: r.n0, t0: r.t0, wait: false };
 }
 
 // For actions that still go through Playwright (press, type, select): install the observer and take the "before"
@@ -181,9 +183,9 @@ export async function arm(page, nav, wait = true) {
   const n0 = await race(page.evaluate(() => {
     const K = Symbol.for('surf.q');
     if (!window[K]) { const q = window[K] = { n: 0, t: 0 }; new MutationObserver(() => { q.n++; q.t = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
-    return window[K].n;
+    return [window[K].n, performance.now()];
   }), 2000);
-  return { ctx, n0: n0 ?? 0, wait };
+  return { ctx, n0: n0 ? n0[0] : 0, t0: n0 ? n0[1] : 0, wait };
 }
 
 // In page, after a navigation committed: wait for the document to leave 'loading' (DOMContentLoaded), then for the DOM to
@@ -258,12 +260,12 @@ export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip 
     await navCommit(page, nav, mark, () => a.ctx.h.dcl !== a.ctx.dcl);
     rest = settleNav(page, nav);
   } else rest = (async () => {
-    await race(page.evaluate(POST, [a.n0, quiet, cap, a.wait, false]), cap + 600);
+    if (a.wait) await race(page.evaluate(POST, [a.n0, quiet, cap, true, false, a.t0]), cap + 600);
     if (mine()) { // fill's autocomplete, or a fetch fired from a timer
       const end = Date.now() + 1500;
       while (mine() && !navigating() && Date.now() < end) await sleep(5);
       if (navigating()) return settleNav(page, nav);
-      await race(page.evaluate(POST, [a.n0, quiet, cap, true, false]), cap + 600);
+      await race(page.evaluate(POST, [a.n0, quiet, cap, true, false, -1]), cap + 600);
     }
     if (navigating()) await settleNav(page, nav);
   })();

@@ -1388,7 +1388,7 @@ export const commands = {
     return fmt(r.v);
   },
 
-  // wait 500 | wait <target> | --text "Done" | --url "**/x" | --load [state] | --gone <target> | --idle
+  // wait 500 | wait <target> | --text "Done" | --url "**/x" | --load [state] | --gone <target> | --idle | --fn "<js expression>"
   // The tab we were waiting on may be an OAuth popup that closes: retry once on wherever the session landed.
   async wait(s, args, f) {
     try { return await waitOnce(s, args, f); } catch (e) {
@@ -1593,11 +1593,15 @@ async function waitOnce(s, [what], f) {
         const h = await snap.resolveRef(page, gone).catch(() => null); // already gone counts
         if (h) await page.waitForFunction((e) => !e.isConnected || !e.checkVisibility(), h, { timeout: to }).catch((e) => lost(e, `${gone} to disappear`));
       } else await page.locator(gone).first().waitFor({ state: 'hidden', timeout: to }).catch((e) => lost(e, `"${gone}" to disappear`));
+    } else if (f.fn) { // a JS expression, polled every 25ms until truthy (returns at once if it already is)
+      const expr = f.fn === true ? what : f.fn;
+      if (!expr || expr === true) throw new Error('missing expression. Example: surf wait --fn "document.querySelectorAll(\'li\').length > 10"');
+      await page.waitForFunction(expr, null, { timeout: to, polling: 25 }).catch((e) => lost(e, `--fn ${clip(expr, 60)} to be truthy`));
     } else if (f.idle || load === 'networkidle') await idle(st, to);
     else if (f.text) await page.getByText(f.text).first().waitFor({ timeout: to }).catch((e) => lost(e, `text "${f.text}"`));
     else if (f.url) await page.waitForURL(f.url, { timeout: to }).catch((e) => lost(e, `url ${f.url}`));
     else if (load) await page.waitForLoadState(load === true ? 'load' : load, { timeout: to }).catch((e) => lost(e, `load state ${load}`));
-    else if (what && /^\d+$/.test(what)) await sleep(Number(what));
+    else if (what && /^\d+$/.test(what)) await Promise.all([sleep(Number(what)), settled(s)]); // a pending settle runs inside the wait
     else if (what && REF.test(what)) {
       const h = await target(s, what, { timeout: to });
       await h.waitForElementState('visible', { timeout: to }).catch((e) => lost(e, `${what} to show`));
@@ -1655,7 +1659,7 @@ export async function run(s, { cmd, args, flags }) {
   if (cmd === 'rightclick') flags.button = 'right';
   const fn = Object.hasOwn(commands, name) ? commands[name] : null;
   if (!fn) throw new Error(`unknown command "${cmd}". Run "surf help".`);
-  if (!NO_BROWSER.has(name)) { await s.ensure(); hookContext(s); await restoreKept(s); await settled(s); }
+  if (!NO_BROWSER.has(name)) { await s.ensure(); hookContext(s); await restoreKept(s); if (!(name === 'wait' && /^\d+$/.test(args[0] || '') && !['gone', 'idle', 'text', 'url', 'load', 'fn'].some((k) => flags[k]))) await settled(s); }
   const handles = [];
   try {
     return await liveRun.run(handles, () => fn(s, args, flags));
