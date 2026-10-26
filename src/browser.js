@@ -419,6 +419,8 @@ export class Session {
   // Fast mode (src/fast.js) lives on the context, which dies with Chrome. A missing module is fine.
   async #reapplyFast() {
     try { await (await import('./fast.js')).reapplyFastMode?.(this.context); } catch {}
+    // Request routes and mocks (src/net.js) live on the context too.
+    try { await (await import('./net.js')).reapplyNet?.(this.context); } catch {}
   }
 
   // Make the page area exactly 1280x800 whatever the OS draws around it.

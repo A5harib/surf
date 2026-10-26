@@ -17,9 +17,9 @@ const optional = (f) => import(f).catch(() => ({}));
 const { visionCommands } = await optional('./vision.js');
 const { fastCommands, reapplyFastMode, fastReady } = await optional('./fast.js');
 // Feature modules, each owns its file and exports one handler map.
-const { netCommands } = await optional('./net.js');
+const { netCommands, netHook, netReady, reapplyNet } = await optional('./net.js');
 const { stateCommands } = await optional('./state.js');
-const { emulateCommands } = await optional('./emulate.js');
+const { emulateCommands, reapplyEmulation } = await optional('./emulate.js');
 const { readCommands } = await optional('./reads.js');
 
 // @e3, e3, @f1e3 (element 3 inside frame 1)
@@ -105,6 +105,7 @@ function hookPage(page) {
   st = { console: [], net: [], pending: new Set(), inflight: new Set(), navCount: 0, docLoads: 0, navPending: 0 };
   PAGES.set(page, st);
   fast.hook(page).catch(() => {}); // own CDP session for the fast action path, ready before the first click
+  try { netHook?.(page); } catch {} // response ring and HAR (src/net.js)
   const byReq = new Map();
 
   page.on('console', (m) => {
@@ -178,6 +179,8 @@ function hookContext(s) {
     ctx.on('page', (p) => { hookPage(p); note({ kind: 'tab', page: p }); watchPopup(s, p); s.current = p; });
     // A fresh context (Chrome relaunched) has lost the fast-mode blocklist.
     reapplyFastMode?.(ctx).catch(() => {});
+    reapplyEmulation?.(ctx).catch(() => {});
+    reapplyNet?.(ctx).catch(() => {});
   }
   for (const p of ctx.pages()) { hookPage(p); watchPopup(s, p); }
 }
@@ -292,6 +295,20 @@ async function settle(page, st, mark, quiet = 50, cap = 250, ignore = new Set())
   if (navigating()) await fast.settleNav(page, st, { cap: NAV_CAP });
 }
 
+// Deferred settles. An action replies once it knows what happened (navigated, new tab, dialog) and leaves the
+// rest of its settle (DOM quiet windows) running. The next command on that page waits for it first, so reads
+// stay as correct as before and the agent's think time hides the wait.
+const PENDING = new WeakMap(); // page -> Promise of the settle still running
+function defer(page, p) {
+  if (!p || !page) return;
+  const all = race(Promise.all([PENDING.get(page), p]), NAV_CAP + 2000).then(() => { if (PENDING.get(page) === all) PENDING.delete(page); });
+  PENDING.set(page, all);
+}
+async function settled(s) {
+  const ps = s.pages().map((p) => PENDING.get(p)).filter(Boolean);
+  if (ps.length) await Promise.all(ps);
+}
+
 // After a page opens: DOMContentLoaded has fired, but a single-page app is often still showing "loading" and
 // fetching its first data. Give fetch/XHR that started with the page a moment to land, then let the DOM go quiet.
 // Costs one short quiet window on a static page; a page that never settles is released after ~2s.
@@ -331,6 +348,7 @@ const snapOf = (page, f) => (f.diff && typeof snap.snapshotDiff === 'function' ?
 
 // Run an action, settle, and say what happened in one short block.
 async function act(s, f, fn) {
+ 
   let page = await s.page();
   const st = pst(page);
   const t0 = Date.now(), mark = st.navCount, docs = st.docLoads, before = page.url();
@@ -339,13 +357,18 @@ async function act(s, f, fn) {
   await fn(page, info);
 
   const popup = () => events.find((e) => e.kind === 'tab' && e.t >= t0 && e.page !== page && !e.page.isClosed() && (mine(s, e) || (s.ownerOf && !s.ownerOf(e.page))))?.page;
-  let np = popup();
+  let np = popup(), rest = null;
+  const origin = page;
   if (!np && !page.isClosed()) {
-    if (info.fast) { // fast path: one barrier, a short quiet window, navigation and fetch handed to settleNav (src/fastact.js)
+    if (info.fast) { // fast path: one barrier, navigation commit and a click's own fetch; the quiet windows run after the reply (src/fastact.js)
       const a = await fast.finish(page, st, { navCount: mark, docLoads: docs }, info.fast, { skip: () => events.some((e) => e.kind === 'download' && e.t >= t0) });
+      rest = a.rest;
       if (a.popup && !popup()) await until(popup, 2000); // a new tab exists; Playwright's 'page' event is a few ms behind
     } else await settle(page, st, mark, 50, 250, hanging);
   }
+  // A snapshot in this reply must see the settled page.
+  if (rest && (f.snap || f.diff)) { await rest; rest = null; }
+  defer(origin, rest);
   np = np || popup();
   if (info.download) await until(() => events.some((e) => e.kind === 'download' && e.t >= t0), 2000);
 
@@ -1014,6 +1037,7 @@ export const commands = {
     const page = f.new ? await (await s.page(), s.context.newPage()) : await s.page();
     s.current = page;
     await fastReady?.(); // a blocklist for this page may still be installing
+    await netReady?.().catch(() => {}); // and request routes (src/net.js)
     try {
       await page.goto(normalizeUrl(url), { waitUntil: f.wait || 'domcontentloaded', timeout: f.timeout ? Number(f.timeout) : 30000 });
     } catch (e) {
@@ -1403,8 +1427,9 @@ export const commands = {
     return rows.length ? rows.join('\n') : '(no requests)';
   },
 
-  // cookies [get|clear] [domain]
-  async cookies(s, [a, b], f) {
+  // cookies [get|clear] [domain] | cookies set ... (src/state.js)
+  async cookies(s, [a, b, ...more], f) {
+    if (a === 'set' && commands['cookie-set']) return commands['cookie-set'](s, [b, ...more].filter((x) => x !== undefined), f);
     const page = await s.page();
     let mode = a, domain = b;
     if (a && a !== 'get' && a !== 'clear') { mode = 'get'; domain = a; }
@@ -1418,14 +1443,18 @@ export const commands = {
     return all.length ? all.map(fmtCookie).join('\n') : '(no cookies)';
   },
 
-  // storage [--session]: localStorage (or sessionStorage) of the current origin
+  // storage [--session-storage|--ss]: localStorage (or sessionStorage) of the current origin.
+  // storage set|rm|clear ... go to src/state.js. Not --session: the client takes that one for the surf session.
   async storage(s, a, f) {
+    const sub = { set: 'storage-set', rm: 'storage-rm', clear: 'storage-clear' }[a[0]];
+    if (sub && commands[sub]) return commands[sub](s, a.slice(1), f);
     const page = await s.page();
+    const sess = !!(f['session-storage'] || f.ss);
     const { origin, rows } = await page.evaluate((sess) => {
       const st = sess ? sessionStorage : localStorage;
       return { origin: location.origin, rows: Object.keys(st).map((k) => [k, st.getItem(k)]) };
-    }, !!f.session);
-    const head = `${f.session ? 'sessionStorage' : 'localStorage'} for ${origin} (${rows.length})`;
+    }, sess);
+    const head = `${sess ? 'sessionStorage' : 'localStorage'} for ${origin} (${rows.length})`;
     return [head, ...rows.map(([k, v]) => `${clip(k, 60)} = ${clip(v, 120)}`)].join('\n');
   },
 
@@ -1455,6 +1484,7 @@ export const commands = {
     };
     if (a === 'new') {
       s.current = await s.context.newPage();
+      if (b) await netReady?.().catch(() => {});
       if (b) await s.current.goto(normalizeUrl(b), { waitUntil: 'domcontentloaded' });
       return commands.tabs(s);
     }
@@ -1602,7 +1632,7 @@ export async function run(s, { cmd, args, flags }) {
   if (cmd === 'rightclick') flags.button = 'right';
   const fn = Object.hasOwn(commands, name) ? commands[name] : null;
   if (!fn) throw new Error(`unknown command "${cmd}". Run "surf help".`);
-  if (!NO_BROWSER.has(name)) { await s.ensure(); hookContext(s); await restoreKept(s); }
+  if (!NO_BROWSER.has(name)) { await s.ensure(); hookContext(s); await restoreKept(s); await settled(s); }
   const handles = [];
   try {
     return await liveRun.run(handles, () => fn(s, args, flags));

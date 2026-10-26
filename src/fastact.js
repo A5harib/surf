@@ -66,8 +66,11 @@ const PRE = ([id, sel, mode, text]) => {
 };
 
 // After the action: give the page one quiet window when asked. Returns whether the DOM moved at all.
-const POST = async ([n0, quiet, cap, wait]) => {
+// frame: first let one animation frame (or 16ms, rAF stalls in a background tab) and a setTimeout(0) pass, so
+// follow-ups the action scheduled (a timer that navigates, a window.open in rAF) have started before we report.
+const POST = async ([n0, quiet, cap, wait, frame]) => {
   const q = window[Symbol.for('surf.q')];
+  if (frame) { await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 16); }); await new Promise((r) => setTimeout(r, 0)); }
   if (!q) return { moved: true };
   if (wait) {
     const t0 = performance.now();
@@ -210,14 +213,20 @@ export async function settleNav(page, nav, { cap = 10000, quiet = 20 } = {}) {
   }
 }
 
-// After a fast action: the barrier, the short quiet window, and whatever the action set in motion.
+// After a fast action: the barrier, then whatever the action set in motion.
 // `nav` is the page's hook state from commands.js (navCount, navPending, docLoads, inflight).
-// Returns { popup } where popup = a new tab target exists (the caller waits for Playwright's 'page' event).
+// Returns { popup, rest }. popup = a new tab target exists (the caller waits for Playwright's 'page' event).
+// The reply waits only for what it reports: a navigation's commit and DOMContentLoaded, and for clicks a fetch/XHR
+// the action started (it may end in a redirect). `rest` is the remaining settle (DOM quiet windows, a new page going
+// still, fill's autocomplete fetch); commands.js makes the next command on this page wait for it, so a snap never
+// sees a half-rendered result, and the agent gets its answer one settle earlier.
 export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip = () => false } = {}) {
   const mark = marks.navCount, docs = marks.docLoads;
-  const r = await race(page.evaluate(POST, [a.n0, quiet, cap, a.wait]), cap + 600);
+  let r = await race(page.evaluate(POST, [a.n0, quiet, cap, false, false]), 600);
+  // No navigation announced yet: give timers and rAF the action scheduled one frame to start theirs.
+  if (a.wait && r !== undefined && a.ctx.h.sig === a.ctx.sig) r = await race(page.evaluate(POST, [a.n0, quiet, cap, false, true]), 600);
   const popup = a.ctx.tg.n !== a.ctx.targets;
-  if (a.ctx.h.sig !== a.ctx.sig) {
+  const committed = async () => {
     // The renderer announced a navigation. Playwright's request/response events lag it, and a response arriving
     // clears navPending before the commit, which would let a settle return on the old URL. Wait for the commit
     // (framenavigated), or for the signal to turn out to be a download / same-URL no-op.
@@ -227,20 +236,50 @@ export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip 
       if (nav.docLoads !== docs && nav.navPending === 0) { idle ||= Date.now(); if (Date.now() - idle > 150) break; } else idle = 0;
       await sleep(5);
     }
-  }
+  };
+  if (a.ctx.h.sig !== a.ctx.sig) await committed();
   const navigating = () => nav.navCount !== mark || nav.navPending > 0;
-  if (r === undefined || navigating()) await settleNav(page, nav);
-  else {
-    // fetch/XHR this action started: wait for it, then one more window for the render that follows the response
-    const mine = () => [...nav.inflight].some((q) => !a.ctx.pre.has(q));
-    if (mine()) {
+  const mine = () => [...nav.inflight].some((q) => !a.ctx.pre.has(q));
+  // fetch/XHR a click started: wait for it here, the response may navigate or open the next step.
+  if (a.wait && r !== undefined && !navigating() && mine()) {
+    const end = Date.now() + 1500;
+    while (mine() && !navigating() && Date.now() < end) await sleep(5);
+    if (a.ctx.h.sig !== a.ctx.sig) await committed();
+  }
+  let rest;
+  if (r === undefined || navigating()) {
+    await navCommit(page, nav, mark);
+    rest = settleNav(page, nav);
+  } else rest = (async () => {
+    await race(page.evaluate(POST, [a.n0, quiet, cap, a.wait, false]), cap + 600);
+    if (mine()) { // fill's autocomplete, or a fetch fired from a timer
       const end = Date.now() + 1500;
       while (mine() && !navigating() && Date.now() < end) await sleep(5);
-      if (navigating()) await settleNav(page, nav);
-      else await race(page.evaluate(POST, [a.n0, quiet, cap, true]), cap + 600);
+      if (navigating()) return settleNav(page, nav);
+      await race(page.evaluate(POST, [a.n0, quiet, cap, true, false]), cap + 600);
     }
+    if (navigating()) await settleNav(page, nav);
+  })();
+  return { popup, rest: rest.catch(() => {}) };
+}
+
+// A navigation is under way: wait for it to commit and for the new document to leave 'loading'. What the reply
+// needs (the final URL, a title, a first look for walls); the quiet window after it is settleNav, run deferred.
+export async function navCommit(page, nav, mark, cap = 10000) {
+  const end = Date.now() + cap;
+  while (nav.navPending > 0 && nav.navCount === mark && Date.now() < end) await sleep(4);
+  while (nav.navPending > 0 && Date.now() < end) await sleep(4);
+  for (let i = 0; i < 3 && Date.now() < end; i++) {
+    const m = nav.navCount;
+    const ok = await race(page.evaluate(() => document.readyState !== 'loading' || new Promise((r) => document.addEventListener('DOMContentLoaded', () => r(true), { once: true }))), Math.max(1, end - Date.now()));
+    if (ok !== undefined && nav.navCount === m && nav.navPending === 0) return;
+    while (nav.navPending > 0 && Date.now() < end) await sleep(4);
   }
-  return { popup };
+}
+
+// The deferred part of a settle without an action: one quiet window (scroll, after the reply).
+export function quietAfter(page, quiet = 20, cap = 250) {
+  return race(page.evaluate(POST, [0, quiet, cap, true, false]), cap + 600);
 }
 
 // Before a read (snap, text, find ...): do not return a half-rendered DOM.

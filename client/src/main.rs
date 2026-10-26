@@ -17,7 +17,8 @@ type Flags = Map<String, Value>;
 // Must stay in sync with VALUE_FLAGS in src/client.js (which bin/surf.js uses).
 const VALUE_FLAGS: &[&str] = &[
     "profile", "session", "out", "timeout", "wait", "frame", "button", "max", "delay", "type", "quality", "url", "text", "el",
-    "gone", "load", "filter", "scale", "max-height", "agent",
+    "gone", "load", "filter", "scale", "max-height", "agent", "accuracy", "origin",
+    "status", "body", "body-file", "header", "headers", "method", "data", "domain", "path", "expires", "samesite",
 ];
 
 // Used when help.txt is not next to daemon.js (e.g. the exe was copied elsewhere).
