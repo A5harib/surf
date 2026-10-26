@@ -372,12 +372,13 @@ async function act(s, f, fn) {
   await fn(page, info);
 
   const popup = () => events.find((e) => e.kind === 'tab' && e.t >= t0 && e.page !== page && !e.page.isClosed() && (mine(s, e) || (s.ownerOf && !s.ownerOf(e.page))))?.page;
-  let np = popup(), rest = null;
+  let np = popup(), rest = null, look;
   const origin = page;
   if (!np && !page.isClosed()) {
     if (info.fast) { // fast path: one barrier, navigation commit and a click's own fetch; the quiet windows run after the reply (src/fastact.js)
-      const a = await fast.finish(page, st, { navCount: mark, docLoads: docs }, info.fast, { skip: () => events.some((e) => e.kind === 'download' && e.t >= t0) });
+      const a = await fast.finish(page, st, { navCount: mark, docLoads: docs }, info.fast, { skip: () => events.some((e) => e.kind === 'download' && e.t >= t0), look: String(BLOCKERS) });
       rest = a.rest;
+      if (a.look !== undefined) look = { b: a.look };
       if (a.popup && !popup()) await until(popup, 2000); // a new tab exists; Playwright's 'page' event is a few ms behind
     } else await settle(page, st, mark, 50, 250, hanging);
   }
@@ -407,7 +408,7 @@ async function act(s, f, fn) {
   if ((f.snap || f.diff) && status.startsWith('ok') && !page.isClosed()) await race(page.evaluate(LATE, [450, 120, 1500]), 2200);
 
   const head = [status, ...await eventLines(takeEvents(t0, s), s)].join('\n');
-  const hint = await hintFor(page, s);
+  const hint = await hintFor(page, s, page === origin && status.startsWith('ok') ? look : undefined);
   if (!(f.snap || f.diff)) return hint ? `${head}\n${hint}` : head;
   return (head === 'ok' ? '' : head + '\n') + await snapOf(page, f) + (hint ? `\n${hint}` : '');
 }
@@ -1307,7 +1308,7 @@ export const commands = {
     const scale = Math.min(1, Math.max(0.1, Number(f.scale) || 1));
     const file = path.resolve(out || path.join(SHOTS, `shot-${Date.now()}.${ext}`));
     const quality = type === 'jpeg' ? (f.quality ? Number(f.quality) : 70) : undefined;
-    const cdp = await page.context().newCDPSession(page);
+    const cdp = (await fast.hook(page)).c; // the page's own session: no attach and detach per shot
     const cap = async (clip, beyond) => Buffer.from((await cdp.send('Page.captureScreenshot', {
       format: type, quality, clip, captureBeyondViewport: beyond, fromSurface: true, optimizeForSpeed: true,
     })).data, 'base64');
@@ -1320,6 +1321,8 @@ export const commands = {
         fs.writeFileSync(file, await cap({ ...r, scale }, true));
         return file;
       }
+      // No clip means no extra work for Chrome: the plain viewport case is the fast path, one call.
+      if (!f.full && scale === 1) { fs.writeFileSync(file, await cap(undefined, false)); return file; }
       const m = await cdp.send('Page.getLayoutMetrics');
       if (f.full) {
         const { width, height } = m.cssContentSize;
@@ -1339,11 +1342,11 @@ export const commands = {
         return height > 8000 && !maxH ? `${file}\npage is ${Math.round(height)}px tall, one image is hard to read. Use --max-height 4000 to split it.` : file;
       }
       const vv = m.cssVisualViewport;
-      // No clip means no extra work for Chrome: the plain viewport case is the fast path.
-      fs.writeFileSync(file, await cap(scale === 1 ? undefined : { x: vv.pageX, y: vv.pageY, width: vv.clientWidth, height: vv.clientHeight, scale }, false));
+      fs.writeFileSync(file, await cap({ x: vv.pageX, y: vv.pageY, width: vv.clientWidth, height: vv.clientHeight, scale }, false));
       return file;
-    } finally {
-      await cdp.detach().catch(() => {});
+    } catch (e) {
+      if (/Target closed|Session closed|detached/i.test(e.message)) fast.forget(page);
+      throw e;
     }
   },
 

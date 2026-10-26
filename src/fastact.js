@@ -97,10 +97,11 @@ export function hook(page) {
   let p = PAGE.get(page);
   if (p) return p;
   p = (async () => {
-    const st = { c: await page.context().newCDPSession(page), sig: 0 };
+    const st = { c: await page.context().newCDPSession(page), sig: 0, dcl: 0 };
     st.c.on('Page.frameScheduledNavigation', (e) => { if (e.delay < 0.5) st.sig++; });
     st.c.on('Page.frameRequestedNavigation', () => { st.sig++; });
     st.c.on('Page.navigatedWithinDocument', () => { st.sig++; });
+    st.c.on('Page.domContentEventFired', () => { st.dcl++; }); // main frame only: a new document is past parsing
     await st.c.send('Page.enable');
     return st;
   })();
@@ -108,6 +109,9 @@ export function hook(page) {
   p.catch(() => PAGE.delete(page));
   return p;
 }
+
+// A session that died (renderer crash): the next hook() makes a new one.
+export function forget(page) { PAGE.delete(page); }
 
 export function watchTargets(browser) {
   let p = BROWSER.get(browser);
@@ -130,7 +134,7 @@ export function watchTargets(browser) {
 // Everything the caller must remember about "before the action".
 export async function begin(page, nav) {
   const [h, tg] = await Promise.all([hook(page), watchTargets(page.context().browser())]);
-  return { h, tg, sig: h.sig, targets: tg.n, pre: new Set(nav ? nav.inflight : []) };
+  return { h, tg, sig: h.sig, dcl: h.dcl, targets: tg.n, pre: new Set(nav ? nav.inflight : []) };
 }
 
 // ---- actions -------------------------------------------------------------------------------
@@ -220,11 +224,14 @@ export async function settleNav(page, nav, { cap = 10000, quiet = 20 } = {}) {
 // the action started (it may end in a redirect). `rest` is the remaining settle (DOM quiet windows, a new page going
 // still, fill's autocomplete fetch); commands.js makes the next command on this page wait for it, so a snap never
 // sees a half-rendered result, and the agent gets its answer one settle earlier.
-export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip = () => false } = {}) {
+// look: source of a function run in the page right after the barrier (commands.js passes its wall check), returned
+// as `look` when no navigation followed, so the reply needs no extra round trip for it.
+export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip = () => false, look = null } = {}) {
   const mark = marks.navCount, docs = marks.docLoads;
-  let r = await race(page.evaluate(POST, [a.n0, quiet, cap, false, false]), 600);
+  const barrier = (frame) => race(look ? page.evaluate(`(${POST})(${JSON.stringify([a.n0, quiet, cap, false, frame])}).then((r) => (r.look = (${look})(), r))`) : page.evaluate(POST, [a.n0, quiet, cap, false, frame]), 600);
+  let r = await barrier(false);
   // No navigation announced yet: give timers and rAF the action scheduled one frame to start theirs.
-  if (a.wait && r !== undefined && a.ctx.h.sig === a.ctx.sig) r = await race(page.evaluate(POST, [a.n0, quiet, cap, false, true]), 600);
+  if (a.wait && r !== undefined && a.ctx.h.sig === a.ctx.sig) r = await barrier(true);
   const popup = a.ctx.tg.n !== a.ctx.targets;
   const committed = async () => {
     // The renderer announced a navigation. Playwright's request/response events lag it, and a response arriving
@@ -248,7 +255,7 @@ export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip 
   }
   let rest;
   if (r === undefined || navigating()) {
-    await navCommit(page, nav, mark);
+    await navCommit(page, nav, mark, () => a.ctx.h.dcl !== a.ctx.dcl);
     rest = settleNav(page, nav);
   } else rest = (async () => {
     await race(page.evaluate(POST, [a.n0, quiet, cap, a.wait, false]), cap + 600);
@@ -260,18 +267,24 @@ export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip 
     }
     if (navigating()) await settleNav(page, nav);
   })();
-  return { popup, rest: rest.catch(() => {}) };
+  const still = r !== undefined && nav.navCount === mark && !navigating();
+  return { popup, rest: rest.catch(() => {}), look: still && look ? r.look : undefined };
 }
 
 // A navigation is under way: wait for it to commit and for the new document to leave 'loading'. What the reply
 // needs (the final URL, a title, a first look for walls); the quiet window after it is settleNav, run deferred.
-export async function navCommit(page, nav, mark, cap = 10000) {
+// dcl(): DOMContentLoaded fired since the action (CDP event, no evaluate that has to wait for the new context).
+export async function navCommit(page, nav, mark, dcl = () => false, cap = 10000) {
   const end = Date.now() + cap;
   while (nav.navPending > 0 && nav.navCount === mark && Date.now() < end) await sleep(4);
   while (nav.navPending > 0 && Date.now() < end) await sleep(4);
+  if (dcl() && nav.navCount !== mark && nav.navPending === 0) return;
   for (let i = 0; i < 3 && Date.now() < end; i++) {
     const m = nav.navCount;
-    const ok = await race(page.evaluate(() => document.readyState !== 'loading' || new Promise((r) => document.addEventListener('DOMContentLoaded', () => r(true), { once: true }))), Math.max(1, end - Date.now()));
+    let over = false;
+    const ev = race(page.evaluate(() => document.readyState !== 'loading' || new Promise((r) => document.addEventListener('DOMContentLoaded', () => r(true), { once: true }))), Math.max(1, end - Date.now()));
+    const seen = (async () => { while (!over && !dcl() && Date.now() < end) await sleep(3); return dcl() || undefined; })();
+    const ok = await Promise.race([ev, seen]).finally(() => { over = true; });
     if (ok !== undefined && nav.navCount === m && nav.navPending === 0) return;
     while (nav.navPending > 0 && Date.now() < end) await sleep(4);
   }
