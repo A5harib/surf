@@ -12,7 +12,7 @@ export const DAEMON = path.join(path.dirname(fileURLToPath(import.meta.url)), 'd
 // Flags that take a value. Must stay in sync with VALUE_FLAGS in client/src/main.rs.
 // A value flag only consumes the next word if that word is not itself a --flag,
 // so `wait --load --timeout 5` reads as load=true, timeout=5.
-const VALUE_FLAGS = new Set(['profile', 'session', 'out', 'timeout', 'wait', 'frame', 'button', 'max', 'delay', 'type', 'quality', 'url', 'text', 'el', 'gone', 'load', 'filter', 'scale', 'max-height', 'agent'])
+const VALUE_FLAGS = new Set(['profile', 'session', 'out', 'timeout', 'wait', 'frame', 'button', 'max', 'delay', 'type', 'quality', 'url', 'text', 'el', 'gone', 'load', 'filter', 'scale', 'max-height', 'agent', 'accuracy', 'origin'])
 
 export function parse(argv) {
   const args = [];
