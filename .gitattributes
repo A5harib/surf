@@ -2,3 +2,6 @@
 *.exe binary
 *.png binary
 *.cmd text eol=crlf
+
+# Profile data must stay byte-exact, or Chrome rejects extensions and databases.
+home/** -text
