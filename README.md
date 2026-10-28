@@ -134,9 +134,9 @@ $ surf do "find the cheapest flight to Lisbon next Friday" --agent gemini
 
 ## Sessions
 
-By default everything lives in `~/.surf`: the Chrome profile, `daemon.json`, `daemon.log` and screenshots. Two ways to get a separate browser with its own logins:
+By default everything lives in this repo's `home/` folder: the Chrome profiles, `daemon.json`, `daemon.log` and screenshots. Two ways to get a separate browser with its own logins:
 
-- `surf --session work open example.com` uses `~/.surf/sessions/work`.
+- `surf --session work open example.com` uses `home/sessions/work`.
 - `SURF_HOME=/some/dir surf ...` moves the whole home.
 
 Each session has its own daemon and its own Chrome. `surf status` shows which one you are talking to. `surf stop` shuts down the current session.
@@ -144,7 +144,7 @@ Each session has its own daemon and its own Chrome. `surf status` shows which on
 ## Security
 
 - The daemon binds to 127.0.0.1 on a random port. Every request needs a random token that is regenerated on each start and stored in `daemon.json`. Other machines cannot reach it.
-- The profile holds real logins, cookies and possibly saved passwords. Treat `~/.surf` like a password store. Do not sync it to a shared folder, commit it or back it up somewhere public.
+- The profile holds real logins, cookies and possibly saved passwords. Treat `home/` like a password store. The `a5harib` profile's logins, cookies, sessions, passwords and extensions are committed on purpose (see `.gitignore`), so keep this repo private.
 - Anyone who can run `surf` as your user can use those logins. That includes every program and agent running under your account. Do not run surf on a shared account.
 - An agent that drives surf can act as you on any site you signed in to. Sign in only to what the task needs. Use `--session` to keep a low-trust profile apart from your main one.
 - Agents should never ask for or type passwords. The instructions surf installs tell them to send you to `surf show`.
@@ -155,7 +155,7 @@ Each session has its own daemon and its own Chrome. `surf status` shows which on
 - A CAPTCHA, two-factor prompt or "confirm it is you" screen still needs a person, through `surf show`.
 - Refs last until the page navigates or changes a lot. Re-run `surf snap`.
 - `snap` shows what is visible and caps output at 15000 characters by default. Raise it with `--max N`.
-- Chrome locks a profile. Do not point your everyday Chrome at `~/.surf/profile` while the daemon runs.
+- Chrome locks a profile. Do not point your everyday Chrome at `home/profile` while the daemon runs.
 - surf is built for one person's machine. It is not a hosted or multi-user browser service.
 
 More detail on the design is in [docs/architecture.md](docs/architecture.md). Agent instructions are in [SKILL.md](SKILL.md).

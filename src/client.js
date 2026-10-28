@@ -3,10 +3,10 @@
 // is what an agent pays per call.
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { REPO_HOME } from './paths.js';
 
 export const DAEMON = path.join(path.dirname(fileURLToPath(import.meta.url)), 'daemon.js');
 // Flags that take a value. Must stay in sync with VALUE_FLAGS in client/src/main.rs.
@@ -46,7 +46,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A profile is a whole browser: its own Chrome user-data-dir, logins, saved passwords and daemon.
 // "default" lives at the base dir itself, the rest under <base>/profiles/<name>.
 export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/; // also keeps names from escaping the base dir
-export const base = () => process.env.SURF_HOME || path.join(os.homedir(), '.surf');
+export const base = () => process.env.SURF_HOME || REPO_HOME;
 export const CURRENT = () => path.join(base(), 'current');
 
 function readCurrent() {

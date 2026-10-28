@@ -3,7 +3,7 @@
 surf has three parts: a thin client, a long-lived daemon, and a real Chrome that the daemon owns.
 
 ```
-agent shell --> surf (client) --HTTP--> daemon --CDP--> Chrome (~/.surf/profile)
+agent shell --> surf (client) --HTTP--> daemon --CDP--> Chrome (<repo>/home/profile)
 ```
 
 ## Client
@@ -45,7 +45,7 @@ Roughly half of a warm call is Node booting the client. The Rust client removes 
 
 ## Protocol
 
-State lives in `<home>/daemon.json`: `{ "port", "token", "pid", "started" }`. `<home>` is `SURF_HOME`, else `~/.surf`, and `--session <name>` selects `<home>/sessions/<name>`.
+State lives in `<home>/daemon.json`: `{ "port", "token", "pid", "started" }`. `<home>` is `SURF_HOME`, else `<repo>/home`, and `--session <name>` selects `<home>/sessions/<name>`.
 
 - The token is 16 random bytes in hex, new on every daemon start. Every request must send it in the `x-surf-token` header or gets a 403.
 - `GET /health` returns `ok`. The client uses it to check that `daemon.json` is not stale.

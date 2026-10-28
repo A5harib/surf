@@ -172,11 +172,20 @@ fn split_batch(text: &str) -> Res<Vec<Value>> {
 fn base_dir() -> PathBuf {
     match env::var("SURF_HOME") {
         Ok(h) if !h.is_empty() => PathBuf::from(h),
-        _ => {
-            let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_else(|| ".".into());
-            PathBuf::from(home).join(".surf")
-        }
+        _ => repo_home(),
     }
+}
+
+/// Same as `REPO_HOME` in src/paths.js: `<repo>/home`, next to the daemon's src/.
+/// Canonicalize first: the install puts a junction `~/.local/src` -> `<repo>/src`.
+fn repo_home() -> PathBuf {
+    let script = locate_daemon();
+    let real = fs::canonicalize(&script).unwrap_or(script);
+    let real = match real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(s) => PathBuf::from(s),
+        None => real,
+    };
+    clean(real.join("..").join("..").join("home"))
 }
 
 fn env_nonempty(name: &str) -> Option<String> {
