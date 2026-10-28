@@ -158,4 +158,6 @@ Each session has its own daemon and its own Chrome. `surf status` shows which on
 - Chrome locks a profile. Do not point your everyday Chrome at `home/profile` while the daemon runs.
 - surf is built for one person's machine. It is not a hosted or multi-user browser service.
 
+Setting up on another machine: [docs/new-machine.md](docs/new-machine.md).
+
 More detail on the design is in [docs/architecture.md](docs/architecture.md). Agent instructions are in [SKILL.md](SKILL.md).
