@@ -82,6 +82,28 @@ SEVERAL AGENTS ON ONE PROFILE
   everyone, so they are refused while another agent is mid-command. Tabs of an agent idle
   for 15 minutes are closed (SURF_AGENT_IDLE_MINUTES). No name: one shared tab, as before.
 
+EXTENSIONS (per profile, in the agent's Chrome)
+  surf ext                         list this profile's extensions and whether they loaded
+  surf ext add <source>            an unpacked folder (absolute path), a .zip or .crx file,
+                                   or a Chrome Web Store URL or 32-letter id
+  surf ext add <source> --agent-made   same, flagged as written by an agent
+  surf ext new <name>              write a starter extension (flagged agent-made) and load it:
+                                   manifest.json, bg.js, content.js, popup.html in <home>/extensions
+  surf ext call <name> <js>        run JS in its background worker (chrome.* APIs), print the result
+                                   surf ext call "price watcher" "return await surf.tabs()"
+  surf ext open <name> [page]      open its popup or options page in the tab, then snap and click
+  surf ext --agent-made            list only agent-made ones
+  surf ext solo on --yes | off     switch off every other extension in this profile (Chrome-synced
+                                   VPNs and the like crash headless Chrome). Turn off Extensions
+                                   sync for the profile first, or the switch-off syncs to your
+                                   other computers. "off" switches them back on.
+  surf ext rm <name|n> | ext reload    remove one / reload after editing a folder
+  Loaded over CDP on every Chrome start, since Chrome ignores --load-extension now. A running
+  Chrome restarts once (tabs kept) the first time. With any extension on the list, synced
+  Chrome-store extensions also run in the agent's Chrome unless "ext solo" is on. surf show
+  does not load these.
+  Use --profile <name> to pick the profile: surf --profile a5harib ext add <source>
+
 PROFILES (each is a separate Chrome with its own logins; several can run at once)
   surf profile                     list profiles, * marks the one in use
   surf profile use <name>          make it the default for every call

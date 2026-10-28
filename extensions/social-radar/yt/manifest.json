@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "radar-yt",
+  "version": "0.1.0",
+  "description": "agent-made: saves YouTube transcripts, thumbnail variants and comments the page loads",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoTzZFmBXgPXgRokGc4CIlxD8rVDA8TDEM2OrMUufkrJ94ltrUuq9sthNkbfJ9+3nVta6AKZCj/8G3/z3eUTCYLn8momM6xnXo4Abh2OorwMRhdIbytpzSz4Sh9Kcg5jzmQ0RpTA9bT6KTcAwwf7OCZzHOPB7ltP4CgGDh8H0cZOxgseDPTiPJfSDbgyd1tY66Mdqgmd/3JkoguKgQHW4NeZM4INWnRKmQhzVyLddWVs1xIZd3jiMnGKKd6V6R2DRK3JW4evFEc/sIs3jZjLlONTkAHKsk26+udGKKIteTMp/8MKKdkPHli2uEccSQ9Bu4p5c/We4Gf9JP4MYc+ZEEwIDAQAB",
+  "permissions": [
+    "storage",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://i.ytimg.com/*",
+    "https://*.ytimg.com/*"
+  ],
+  "background": {
+    "service_worker": "bg.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "relay.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -15,6 +15,7 @@ import { SHOTS, HOME, PROFILE } from './paths.js';
 // Sibling modules are optional: a missing or broken one must not stop the daemon booting.
 const optional = (f) => import(f).catch(() => ({}));
 const { visionCommands } = await optional('./vision.js');
+import { extCommands } from './extensions.js';
 const { fastCommands, reapplyFastMode, fastReady } = await optional('./fast.js');
 // Feature modules, each owns its file and exports one handler map.
 const { netCommands, netHook, netReady, reapplyNet } = await optional('./net.js');
@@ -1584,7 +1585,7 @@ export const commands = {
 };
 
 // Vision (marks, clickxy, at) and fast mode (fast) live in their own modules.
-Object.assign(commands, visionCommands, fastCommands, netCommands, stateCommands, emulateCommands, readCommands);
+Object.assign(commands, visionCommands, fastCommands, netCommands, stateCommands, emulateCommands, readCommands, extCommands);
 
 async function waitOnce(s, [what], f) {
     const page = await s.page();
@@ -1664,9 +1665,9 @@ async function idle(st, to) {
   throw new Error(`network not quiet after ${sec(to)}: ${n} request${n === 1 ? '' : 's'} still pending${hosts.length ? ` (${hosts.join(', ')})` : ''}. Busy pages with ads, polling or streams never go quiet, and the page may still be usable. Try "surf snap", or wait for something specific: surf wait --text "..." or surf wait <selector>.`);
 }
 
-const ALIASES = { goto: 'open', navigate: 'open', go: 'open', snapshot: 'snap', shot: 'screenshot', ss: 'screenshot', js: 'eval', key: 'press', dblclick: 'click', rightclick: 'click', headed: 'show', headless: 'hide', logs: 'console', cookie: 'cookies', link: 'links' };
+const ALIASES = { extension: 'ext', extensions: 'ext', goto: 'open', navigate: 'open', go: 'open', snapshot: 'snap', shot: 'screenshot', ss: 'screenshot', js: 'eval', key: 'press', dblclick: 'click', rightclick: 'click', headed: 'show', headless: 'hide', logs: 'console', cookie: 'cookies', link: 'links' };
 // These must not launch a browser just to answer.
-const NO_BROWSER = new Set(['status', 'stop', 'show', 'hide', 'dialog']);
+const NO_BROWSER = new Set(['status', 'stop', 'show', 'hide', 'dialog', 'ext']);
 
 export async function run(s, { cmd, args, flags }) {
   const name = ALIASES[cmd] || cmd;

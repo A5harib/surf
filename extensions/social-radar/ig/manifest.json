@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "radar-ig",
+  "version": "0.1.0",
+  "description": "agent-made: saves Instagram reels and sponsored posts the page loads, for Moxel niche research",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwlRcWdOvMdbGr3Jv8D+vs1JoF7/0Z0SGNH3KYRfdWUxemVo/H6k4eUAQrQQDxf/8sFw5IR8hI9k3td6GStkxNy0e5Al1YhzEcT0vWBYpUhOpr35z0E/QFh3/QeJ2EqrMDPkgsLIHY0Pf1decn2kBoa8C60OrrWnj/Q0bUXIu6AWjQZFOi3no5U4HlKYRABJpg3VcjtY8Qrsoq9tXh9g157oO7KuDUPG0o4ni5q77GURAB0nGpC8SdT+eOxl3yxGD/m/Xq57mgZmJXoxq+7bGKBdrZXfRVWfMSNzIGOhLt8uYWhNfYkHY3Wc3wu5FtoliBrbNtrfNutoiy7d9PHPUJQIDAQAB",
+  "permissions": [
+    "storage",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "https://*.instagram.com/*",
+    "https://*.cdninstagram.com/*",
+    "https://*.fbcdn.net/*"
+  ],
+  "background": {
+    "service_worker": "bg.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.instagram.com/*"
+      ],
+      "js": [
+        "hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.instagram.com/*"
+      ],
+      "js": [
+        "relay.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

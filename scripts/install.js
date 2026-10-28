@@ -44,9 +44,25 @@ if (WIN) {
   // after a restart. ~/.local/bin is often on PATH already: a copy there works right away,
   // and scripts/build-client.sh keeps it current.
   const onPathNow = (process.env.PATH || '').split(path.delimiter).some((p) => p && path.resolve(p).toLowerCase() === binDir.toLowerCase());
-  if (haveExe && onPathNow) { fs.copyFileSync(exe, path.join(binDir, 'surf.exe')); console.log(`copied surf.exe to ${binDir} (already on PATH, works in open terminals)`); }
-  try { fs.rmSync(path.join(binDir, 'surf.cmd')); } catch {}
   const ps = (script) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
+  if (haveExe && onPathNow) {
+    fs.copyFileSync(exe, path.join(binDir, 'surf.exe'));
+    // The client finds the daemon at <exe dir>/../src. Without it, the copy falls back to the folder
+    // it was compiled in (another machine's path for the committed build). A junction <binDir>/../src
+    // -> this checkout's src works at once in every shell. SURF_DAEMON is the fallback, but only
+    // shells started after it is set see it (the Claude app's terminals keep the app's old env).
+    const link = path.join(binDir, '..', 'src');
+    let linked = false;
+    try {
+      const st = fs.lstatSync(link, { throwIfNoEntry: false });
+      if (st?.isSymbolicLink()) fs.rmSync(link); // our junction from an earlier install, maybe to an old folder
+      if (!fs.existsSync(link)) { fs.symlinkSync(path.join(ROOT, 'src'), link, 'junction'); linked = true; }
+    } catch {}
+    const daemon = path.join(ROOT, 'src', 'daemon.js');
+    const r = ps(`[Environment]::SetEnvironmentVariable('SURF_DAEMON', '${daemon.replace(/'/g, "''")}', 'User')`);
+    console.log(`copied surf.exe to ${binDir} (already on PATH)${linked ? `, linked ${link} -> ${path.join(ROOT, 'src')}` : `, ${link} is taken, so open terminals need a restart`}${r.status === 0 ? `, set SURF_DAEMON` : ''}`);
+  }
+  try { fs.rmSync(path.join(binDir, 'surf.cmd')); } catch {}
   // Not setx: it truncates at 1024 chars and folds the system PATH into the user one.
   const userPath = ps("[Environment]::GetEnvironmentVariable('Path','User')").stdout.trim();
   const has = userPath.split(';').some((p) => p && path.resolve(p).toLowerCase() === repoBin.toLowerCase());

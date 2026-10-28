@@ -1,3 +1,4 @@
 - [GitHub login](github-login.md) — user, 2026-10-22: GitHub uses saved username+password via Chrome autofill, never link Google
 - [surf advancements](surf-advancements.md) — what made surf fast and site-friendly, how each was found, measured effect
 - [surf usage lessons](surf-usage-lessons.md) — measured fastest techniques: batch, one tab, snap --max, eval lines, scaled shots
+- [Use a5harib profile](use-a5harib-profile.md) — user, 2026-10-28: every surf task runs on the a5harib profile

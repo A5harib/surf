@@ -59,6 +59,24 @@ Each profile is a separate Chrome with its own logins. `surf profile` lists them
 Use `--profile <name>` on a command to pick one (e.g. a second account). Do not run
 `surf profile use` unless the user asks: it changes the default for every agent.
 
+## Extensions
+
+Each profile can load its own Chrome extensions into the agent's browser. `surf ext` lists them.
+- Add one the user names: `surf ext add <absolute folder | .zip | .crx | Chrome Web Store URL or id>`.
+- Write your own when a task needs code inside the browser (watch a page, read `chrome.*` APIs,
+  inject a content script): `surf ext new "<name>"` creates a starter flagged `agent-made` under
+  the profile's `extensions` folder and prints the path. Edit its files, then `surf ext reload`.
+  If you write the folder yourself, add it with `surf ext add <folder> --agent-made`.
+- Use it: `surf ext call "<name>" "<js>"` runs JS in its background worker and prints the result
+  (`surf ext call "<name>" "return await surf.tabs()"`). `surf ext open "<name>"` opens its popup
+  in the tab; then `snap` and `click` as on any page.
+- `surf ext --agent-made` lists only agent-made ones. `surf ext rm "<name>"` removes one.
+Adding the first extension restarts the profile's Chrome once (tabs kept). Ask before adding a
+Web Store extension the user did not name.
+If Chrome keeps crashing or `open` hangs after adding one, the profile's Chrome-synced extensions
+are running too. `surf ext solo` shows the state. Turning it on (`surf ext solo on --yes`) needs
+the user's OK and Extensions sync off for that profile, or the switch-off reaches their other computers.
+
 ## Commands
 
     surf open <url> [--snap] [--new]     surf snap [--diff] [--max N] [selector]

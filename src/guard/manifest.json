@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "surf guard",
+  "version": "1.0.0",
+  "description": "Loaded by surf when \"surf ext solo\" is on. Switches off extensions that are not on surf's list.",
+  "permissions": ["management"],
+  "background": { "service_worker": "bg.js" }
+}
