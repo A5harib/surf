@@ -5,7 +5,7 @@
 // Callers with no id share one lane, exactly the old one-at-a-time behaviour.
 
 export const AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
-export const GLOBAL = new Set(['show', 'headed', 'hide', 'headless', 'handoff', 'stop', 'fast']);
+export const GLOBAL = new Set(['show', 'headed', 'hide', 'headless', 'handoff', 'stop', 'fast', 'ext']);
 
 const OWNER = new WeakMap(); // page -> agent id. Pages with no entry belong to callers without an id.
 const PREV = new WeakMap();  // new page -> what the no-id caller's current tab was just before it appeared

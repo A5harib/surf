@@ -19,6 +19,7 @@ import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
 import { PROFILE, CHROME_STATE } from './paths.js';
 import * as fedcm from './fedcm.js';
+import { extList, loadAll, soloState } from './extensions.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIN = process.platform === 'win32';
@@ -77,6 +78,7 @@ export function findChrome() {
 }
 
 let versionCache;
+export function chromeVersionOf() { try { return chromeVersion(findChrome()); } catch { return null; } }
 function chromeVersion(exe) {
   if (versionCache !== undefined) return versionCache;
   // Windows chrome.exe prints nothing for --version; the version is a sibling folder name.
@@ -359,7 +361,7 @@ export class Session {
   #persist() {
     if (!this.pid) return;
     try {
-      fs.writeFileSync(CHROME_STATE, JSON.stringify({ pid: this.pid, port: this.port, headed: this.headed, started: this.startedAt, tabs: this.tabs, cur: this.cur }));
+      fs.writeFileSync(CHROME_STATE, JSON.stringify({ pid: this.pid, port: this.port, headed: this.headed, started: this.startedAt, tabs: this.tabs, cur: this.cur, ext: !!this.extDebug }));
     } catch {}
   }
 
@@ -467,10 +469,15 @@ export class Session {
       '--no-default-browser-check',
       '--hide-crash-restore-bubble',
       '--disable-background-mode', // closing the last window must exit Chrome, not leave it hidden in the tray
-      // Synced extensions (VPN proxies, native-messaging hosts) made headless Chrome exit seconds
-      // after start, and an agent never wants one rewriting pages. Person mode still loads them.
-      '--disable-extensions',
     ];
+    // Synced extensions (VPN proxies, native-messaging hosts) made headless Chrome exit seconds
+    // after start, and an agent never wants one rewriting pages. Person mode still loads them.
+    // A profile with its own list ("surf ext add") needs extensions on: they load over CDP below,
+    // and --disable-extensions-except no longer keeps synced ones off (src/extensions.js).
+    const exts = extList();
+    const solo = soloState();
+    const extOn = exts.length > 0 || (solo.off.length > 0 && !solo.on); // the second: "solo off" still has extensions to switch back on
+    args.push(extOn ? '--enable-unsafe-extension-debugging' : '--disable-extensions');
     if (headed) args.push(...OFFSCREEN);
     if (!headed) {
       args.push('--headless=new', '--hide-scrollbars', '--mute-audio',
@@ -505,6 +512,14 @@ export class Session {
     this.reattached = false;
     try { await this.#connect(found.ws, headed, proc.pid, found.port); } catch (e) { killTree(proc.pid); throw e; }
     mark('connect');
+    this.extDebug = extOn;
+    this.extLoaded = null;
+    if (extOn) { // before restoring tabs, so content scripts run on them
+      this.extLoaded = await loadAll(this.browser, exts).catch((e) => ({ loaded: [], failed: [{ name: 'all', error: e.message }] }));
+      for (const f of this.extLoaded.failed) console.log(`[${new Date().toISOString()}] extension ${f.name} failed: ${f.error}`);
+      if (this.extLoaded.failed.length) this.notice = `extension failed to load: ${this.extLoaded.failed.map((f) => `${f.name} (${f.error})`).join(', ')}`;
+      mark('ext');
+    }
     this.#persist();
     if (!headed) await this.#fitViewport();
     mark('fit');
@@ -524,6 +539,7 @@ export class Session {
     try { await this.#connect(found.ws, ours && !!st.headed, ours && alive(st.pid) ? st.pid : null, found.port); } catch { return false; }
     this.startedAt = (ours && st.started) || Date.now();
     this.reattached = true;
+    this.extDebug = !!(ours && st.ext);
     if (this.headed && !this.context.pages().length) { // windowless leftover of a closed visible window
       await this.close();
       return false;

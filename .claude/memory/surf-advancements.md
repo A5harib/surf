@@ -21,6 +21,10 @@ Each line: the change, how it was found, the measured effect.
 - **Several agents per profile** (`src/multi.js`, `SURF_AGENT`). Each id gets its own tabs and lane; globals refused while another agent is busy. Found by agents switching each other's tab on a shared profile. On a5h-multi, Gmail + GitHub + Google search: 3.6s per round in parallel vs 8.5s serial, 0 wrong-page reads in 30.
 - **SURF_OFFSCREEN=1 for tests**. User disliked windows popping up; every test sets it.
 
+- **Custom extensions per profile** (`src/extensions.js`, `surf ext`). Found by A/B on Chrome 156: `--load-extension` and `--disable-extensions-except` are dead; CDP `Extensions.loadUnpacked` with `--enable-unsafe-extension-debugging` works but must be redone every launch and is blocked by `--disable-extensions`. `ext new` makes agent-made extensions, `ext call` runs JS in their worker. Details in docs/extensions.md.
+- **`surf ext solo`** (`src/guard`). Found when a5harib got Chrome sync: with extensions on, 7 synced extensions (VeePN proxy, Claude, ...) crashed or hung headless Chrome every 1-2 min, and each crash restore doubled the tabs (up to 40). The guard extension switches them off via chrome.management; needs Extensions sync off for the profile or the switch-off syncs to the person's other computers. A full IG + X + YouTube collection run after that: 0 crashes.
+- **Installer sets SURF_DAEMON** (2026-10-28). The surf.exe copy in ~/.local/bin has no src/ beside it and fell back to the build machine's path (C:/Users/WorkHorizon/...), so every daemon command failed on a new PC.
+
 Still open (see `test/qa/round2.md`): Claude.ai Google sign-in never completes (likely FedCM), Amazon add-to-cart checkpoint, Gmail SPA stale views.
 
 Related: [[github-login]]
