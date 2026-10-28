@@ -59,6 +59,12 @@ Each profile is a separate Chrome with its own logins. `surf profile` lists them
 Use `--profile <name>` on a command to pick one (e.g. a second account). Do not run
 `surf profile use` unless the user asks: it changes the default for every agent.
 
+Profiles live in this repo under `home/`, not `~/.surf`, so they travel with the
+repo. Only the `a5harib` profile is committed (its logins, cookies, sessions,
+passwords and extensions); the others stay local. On a new machine the cookies and
+passwords do not decrypt, so the logins come back through Chrome Sync plus one
+`surf show` per site. See `docs/new-machine.md`.
+
 ## Extensions
 
 Each profile can load its own Chrome extensions into the agent's browser. `surf ext` lists them.
