@@ -11,6 +11,9 @@ import { resolveRef } from './snapshot.js';
 const REF = /^@?(f\d+)?e\d+$/;
 const sec = (ms) => `${Math.round(ms / 100) / 10}s`;
 const timeout = (f) => (f.timeout ? Number(f.timeout) : 5000);
+// The page changed documents under a read: Playwright reports it as a destroyed context or a detached frame.
+// commands.js catches these around every read, waits for the new document and runs the read again.
+export const navLost = (e) => /Execution context was destroyed|most likely because of a navigation|Cannot find context with specified id|Inspected target navigated|frame was detached|Navigation .*interrupted by another navigation|page is navigating and changing the content/i.test(e?.message || String(e));
 const oneLine = (m) => String(m?.message ?? m).split('\n')[0].replace(/^[A-Za-z]+\.[A-Za-z]+: /, '');
 
 function missing(t, ms) {
@@ -52,7 +55,7 @@ function selectorError(e, t, T) {
   if (/Unexpected token|Unknown engine|is not a valid selector|while parsing|SyntaxError/i.test(m)) {
     return new Error(`invalid selector "${t}": ${oneLine(e)}.${/^role=/.test(t) ? ' Quote names with spaces: role=button[name="Sign in"]' : ''}`);
   }
-  if (/Execution context was destroyed|navigat/i.test(m)) return new Error(`the page navigated while reading "${t}". Run the command again.`);
+  if (navLost(e)) return e; // run() waits for the new document and reads again
   return new Error(oneLine(e));
 }
 
@@ -129,7 +132,14 @@ export const readCommands = {
         const rows = await onEl(s, t, readStyles, props.length ? props : STYLES, f);
         return rows.map(([p, v]) => `${p}: ${v || '(none)'}`).join('\n');
       }
-      case 'title': return (await s.page()).title();
+      case 'title': {
+        // Mid-navigation the old document is gone and the new one has no title yet: title() gives "" without throwing.
+        const p = await s.page();
+        const t = await p.title();
+        if (t) return t;
+        await p.waitForLoadState('domcontentloaded', { timeout: 2000 }).catch(() => {});
+        return p.title();
+      }
       case 'url': return (await s.page()).url();
       case '': throw new Error(GET_USAGE);
       default: throw new Error(`unknown "get ${what}". ${GET_USAGE}`);

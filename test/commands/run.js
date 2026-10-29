@@ -421,6 +421,43 @@ try {
     has(must(await S('dialog reset')), 'accept');
     has(must(await S('status')), 'browser: headless');
   });
+  // Pages that redirect or reload themselves: reads must wait for the new document, open must follow the redirect.
+  await test('open follows a redirect that cuts in during load', async () => {
+    const out = must(await S(['open', U('/redirect-load.html')]));
+    has(out, 'Redirect target'); has(out, '/redirect-target.html');
+    eq(await ev('document.title'), 'Redirect target');
+  });
+
+  await test('eval survives a location.replace that lands mid-read', async () => {
+    must(await S(['open', U('/redirect-late.html')]));
+    // The promise is still pending when the page replaces itself at ~300ms; the retry reads the new document.
+    const r = await S(['eval', 'new Promise((res) => setTimeout(() => res(document.title), 700))'], 'eval (redirect)');
+    eq(must(r), 'Redirect target');
+  });
+
+  await test('text, snap, html, links, find and get survive a late redirect', async () => {
+    for (const cmd of ['text', 'snap', 'html', 'links', 'find "to actions"', 'get title', 'count h1']) {
+      must(await S(['open', U('/redirect-late.html')]));
+      const out = must(await S(cmd, 'read after redirect'), cmd);
+      if (!/Redirect (source|target)|to actions|^[01]$/.test(out)) throw new Error(cmd + ' gave ' + JSON.stringify(out.slice(0, 200)));
+    }
+  });
+
+  await test('an eval that may cause the navigation is not repeated, and says so', async () => {
+    // The eval starts the navigation itself, so the timing does not depend on how long open took.
+    must(await S(['open', U('/actions.html')]));
+    const err = errOf(await S(['eval', "setTimeout(() => location.replace('/redirect-target.html'), 100); return new Promise((res) => setTimeout(() => res(1), 700))"]));
+    has(err, 'navigated while'); has(err, 'did not repeat');
+  });
+
+  await test('a read with no navigation pays no extra wait', async () => {
+    must(await S(['open', U('/actions.html')]));
+    const times = [];
+    for (let i = 0; i < 5; i++) times.push((await S(['eval', 'document.title'], 'eval')).ms);
+    times.sort((a, b) => a - b);
+    lt(times[2], 150, 'median eval ' + times.join(','));
+  });
+
 } finally {
   await S('stop');
   await srv.close();

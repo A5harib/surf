@@ -21,7 +21,7 @@ const { fastCommands, reapplyFastMode, fastReady } = await optional('./fast.js')
 const { netCommands, netHook, netReady, reapplyNet } = await optional('./net.js');
 const { stateCommands } = await optional('./state.js');
 const { emulateCommands, reapplyEmulation } = await optional('./emulate.js');
-const { readCommands } = await optional('./reads.js');
+const { readCommands, navLost = (e) => /Execution context was destroyed|most likely because of a navigation|page is navigating and changing the content/i.test(e?.message || '') } = await optional('./reads.js');
 
 // @e3, e3, @f1e3 (element 3 inside frame 1)
 const REF = /^@?(f\d+)?e\d+$/;
@@ -309,6 +309,35 @@ async function settled(s) {
   const ps = s.pages().map((p) => PENDING.get(p)).filter(Boolean);
   if (ps.length) await Promise.all(ps);
 }
+
+// A page that redirects or reloads itself after load destroys the context under a read. Wait for the new document
+// (settleNav is event driven, no fixed sleep) and run the read again, up to twice. Nothing is added when nothing navigates.
+// again: false for code that may itself have caused the navigation (an eval that clicks), which must not run twice.
+async function survive(s, what, fn, again = true) {
+  for (let i = 0; i < 3; i++) {
+    // A read that lands between two documents can come back empty without throwing, so a navigation during it counts too.
+    const page = again ? await s.page().catch(() => null) : null;
+    const st = page && pst(page), mark = st?.navCount;
+    try {
+      const out = await fn();
+      if (!st || i === 2 || (st.navCount === mark && st.navPending === 0)) return out;
+      await fast.settleNav(page, st, { cap: 5000 }).catch(() => {});
+    } catch (e) {
+      if (!navLost(e)) throw e;
+      const page = await s.page().catch(() => null);
+      if (page) await fast.settleNav(page, pst(page), { cap: 5000 }).catch(() => {});
+      if (!again) break;
+    }
+  }
+  const at = s.current && !s.current.isClosed() ? ' It is now at ' + shortUrl(s.current.url()) + '.' : '';
+  throw new Error(again
+    ? `the page kept navigating while "${what}" ran, so it could not read a stable page.${at} Wait with "surf wait --load" or "surf wait --url ...", then run it again.`
+    : `the page navigated while "${what}" ran.${at} The script may have run already, so surf did not repeat it.`);
+}
+// Reads that can lose their context to a navigation. Actions are not here: repeating a click is not safe.
+const READS = new Set(['snap', 'text', 'html', 'find', 'links', 'eval', 'get', 'is', 'count', 'title', 'url']);
+// An eval that does something to the page (click, submit, location change, history) is not repeated.
+const EFFECT = /\.\s*(click|submit|requestSubmit|dispatchEvent|reload)\s*\(|\blocation\b|\bhistory\s*\.|\.\s*href\s*=[^=]|\bwindow\.name\s*=|sendBeacon/;
 
 // After a page opens: DOMContentLoaded has fired, but a single-page app is often still showing "loading" and
 // fetching its first data. Give fetch/XHR that started with the page a moment to land, then let the DOM go quiet.
@@ -1065,13 +1094,35 @@ export const commands = {
       await page.goto(normalizeUrl(url), { waitUntil: f.wait || 'domcontentloaded', timeout: f.timeout ? Number(f.timeout) : 30000 });
     } catch (e) {
       // A URL that is a file download aborts the navigation by design.
-      if (!/Download is starting/.test(e.message)) throw new Error(oneLine(e));
-      await until(() => events.some((x) => x.kind === 'download' && x.t >= t0), 2000);
+      if (/interrupted by another navigation/.test(e.message)) {
+        // A client redirect (location.replace, meta refresh, a bot check) cut in before the load finished. Follow it.
+        await fast.settleNav(page, pst(page), { cap: NAV_CAP }).catch(() => {});
+      } else if (/Download is starting/.test(e.message)) {
+        await until(() => events.some((x) => x.kind === 'download' && x.t >= t0), 2000);
+      } else throw new Error(oneLine(e));
     }
-    const pre = await usable(page, pst(page));
-    const extra = await eventLines(takeEvents(t0, s), s);
-    const body = f.snap || f.diff ? await snapOf(page, f) : await brief(page, pre);
-    return [body, ...extra, await hintFor(page, s, pre)].filter(Boolean).join('\n');
+    // The page may redirect again while we look at it (a client redirect, a bot check that reloads itself). If a
+    // navigation started or finished meanwhile, wait for that document and report where the page landed, not where it began.
+    return survive(s, 'open', async () => {
+      const st = pst(page);
+      for (let i = 0; ; i++) {
+        const mark = st.navCount, docs = st.docLoads;
+        // docLoads counts a document request the moment it starts; navCount only moves at the commit, and
+        // navPending drops when the headers arrive. Between those two the page is still the old one.
+        const moved = () => st.navCount !== mark || st.navPending > 0 || st.docLoads !== docs;
+        const follow = async () => {
+          await until(() => st.navCount !== mark || (st.navPending === 0 && st.docLoads === docs), 1500);
+          if (st.docLoads !== docs) await until(() => st.navCount !== mark, 1000);
+          await fast.settleNav(page, st, { cap: NAV_CAP });
+        };
+        const pre = await usable(page, st);
+        if (moved() && i < 3) { await follow(); continue; }
+        const extra = await eventLines(takeEvents(t0, s), s);
+        const body = f.snap || f.diff ? await snapOf(page, f) : await brief(page, pre);
+        if (moved() && i < 3) { await follow(); continue; }
+        return [body, ...extra, await hintFor(page, s, pre)].filter(Boolean).join('\n');
+      }
+    });
   },
 
   async snap(s, [sel], f) {
@@ -1678,7 +1729,9 @@ export async function run(s, { cmd, args, flags }) {
   if (!NO_BROWSER.has(name)) { await s.ensure(); hookContext(s); await restoreKept(s); if (!(name === 'wait' && /^\d+$/.test(args[0] || '') && !['gone', 'idle', 'text', 'url', 'load', 'fn'].some((k) => flags[k]))) await settled(s); }
   const handles = [];
   try {
-    return await liveRun.run(handles, () => fn(s, args, flags));
+    const go = () => fn(s, args, flags);
+    const what = name === 'eval' ? 'eval' : name;
+    return await liveRun.run(handles, READS.has(name) ? () => survive(s, what, go, !(name === 'eval' && EFFECT.test(args.join(' ')))) : go);
   } finally {
     for (const h of handles) h.dispose().catch(() => {});
   }
