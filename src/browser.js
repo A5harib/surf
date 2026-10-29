@@ -193,6 +193,40 @@ const listening = (port) => new Promise((resolve) => {
 export const PERSON_MSG = 'the browser is open for you to use (surf show). Close the window or run "surf hide" when done.';
 
 const restorable = (u) => /^(https?|file|ftp):/i.test(u);
+const isBlank = (u) => !u || u === 'about:blank' || /^chrome:\/\/(newtab|new-tab-page)/i.test(u);
+
+// The tab list to bring back after a restart. A profile that saved its tabs while Chrome was also
+// restoring them used to double on every restart (33 tabs, 13 of them x.com/home). So: only real
+// pages (no about:blank, chrome://, extension pages), each URL once, at most `max`, newest kept.
+// `cur` indexes the input list; the result's `cur` indexes the output list.
+export const RESTORE_MAX = Math.max(1, Number(process.env.SURF_RESTORE_MAX) || 12);
+export function cleanTabs(urls, cur = 0, max = RESTORE_MAX) {
+  const curUrl = urls[cur];
+  let list = [...new Set((urls || []).filter(restorable))];
+  if (list.length > max) {
+    const keep = list.slice(-max);
+    if (curUrl && restorable(curUrl) && !keep.includes(curUrl)) keep[0] = curUrl; // the tab in use always survives the cap
+    list = keep;
+  }
+  const i = list.indexOf(curUrl);
+  return { urls: list, cur: i >= 0 ? i : Math.max(0, list.length - 1) };
+}
+
+// Chrome's own session files. Surf keeps the tab list itself (chrome.json) and restores it after the
+// debugger is attached, so Chrome's copy only gets in the way: a profile with "Continue where you left
+// off" (it syncs in from the person's Google account) reopens every old tab, lazily and unresponsive to
+// CDP, and Playwright's attach then waits on them forever. Only call this while no Chrome holds the profile.
+// Logins and session cookies live in Network/Cookies and are kept by keepSessionCookies, not by these files.
+function clearChromeSession() {
+  const def = path.join(PROFILE, 'Default');
+  for (const sub of ['Sessions', 'Sessions_Encrypted']) {
+    const dir = path.join(def, sub);
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const n of names) if (/^(Session|Tabs)_\d+$/.test(n)) { try { fs.unlinkSync(path.join(dir, n)); } catch {} }
+  }
+  for (const n of ['Current Session', 'Current Tabs', 'Last Session', 'Last Tabs']) { try { fs.unlinkSync(path.join(def, n)); } catch {} }
+}
 
 export class Session {
   constructor() {
@@ -313,7 +347,8 @@ export class Session {
     try { fs.unlinkSync(PORT_FILE); } catch {} // no stale debug port for a future daemon to chase
     await this.#freeProfile();
     keepSessionCookies();
-    const urls = [...this.tabs.filter(restorable), ...extra];
+    clearChromeSession(); // we pass the tabs on the command line; Chrome restoring its own copy too would double them
+    const urls = [...new Set([...cleanTabs(this.tabs, this.cur).urls, ...extra])];
     const args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', '--disable-background-mode', ...OFFSCREEN, ...urls];
     const proc = spawn(exe, args, { detached: true, stdio: 'ignore' });
     let err; proc.on('error', (e) => { err = e; });
@@ -381,9 +416,9 @@ export class Session {
 
   // ---- connecting ----------------------------------------------------------
 
-  async #connect(ws, headed, pid, port) {
+  async #connect(ws, headed, pid, port, timeout = 15000) {
     const chromium = await pw();
-    const browser = await chromium.connectOverCDP(ws, { timeout: 15000 });
+    const browser = await chromium.connectOverCDP(ws, { timeout });
     this.browser = browser;
     this.context = browser.contexts()[0];
     this.headed = headed;
@@ -445,23 +480,41 @@ export class Session {
     } catch {}
   }
 
+  // Put the saved tabs back, once. A tab Chrome already restored on its own (a profile pref we could not
+  // clear) counts as restored and is reused. Blank and duplicate tabs Chrome left behind are closed, so
+  // restarts never pile tabs up.
   async #restore(urls, cur) {
-    const list = urls.filter(restorable);
-    if (!list.length) return;
-    const idx = Math.min(cur, list.length - 1);
-    const pages = [this.context.pages()[0]];
-    while (pages.length < list.length) pages.push(await this.context.newPage());
-    await Promise.all(pages.map((p, i) => p.goto(list[i], { waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {})));
+    const { urls: list, cur: idx } = cleanTabs(urls, cur);
+    const have = new Map(); // url -> page that already shows it
+    const spare = [];       // blank or duplicate pages we may navigate or close
+    for (const p of this.context.pages()) {
+      const u = p.url();
+      if (restorable(u) && !have.has(u)) have.set(u, p);
+      else if (isBlank(u) || restorable(u)) spare.push(p);
+    }
+    const pages = [];
+    const nav = [];
+    for (const u of list) {
+      let p = have.get(u);
+      if (!p) { p = spare.shift() || await this.context.newPage(); nav.push(p.goto(u, { waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {})); }
+      pages.push(p);
+    }
+    await Promise.all(nav);
+    // Keep one spare page when nothing was restored, so there is always a tab to use.
+    const surplus = pages.length ? spare : spare.slice(1);
+    await Promise.all(surplus.map((p) => Promise.race([p.close({ runBeforeUnload: false }).catch(() => {}), sleep(3000)])));
+    if (!pages.length) return;
     this._cur = pages[idx];
     if (this.headed) await this._cur.bringToFront().catch(() => {});
     this.#snap();
   }
 
-  async launch(headed = false, urls = [], cur = 0) {
+  async launch(headed = false, urls = [], cur = 0, attempt = 1) {
     const exe = findChrome();
     fs.mkdirSync(PROFILE, { recursive: true });
     try { fs.unlinkSync(PORT_FILE); } catch {}
     keepSessionCookies();
+    clearChromeSession();
     this.hist = []; this.closeAt = this.lastClose = 0;
     const dport = await freePort();
     const args = [
@@ -489,6 +542,7 @@ export class Session {
       if (v) args.push(`--user-agent=${headlessUA(v)}`);
       this.ua = v ? uaOverride(v) : null;
     }
+    if (process.env.SURF_CHROME_ARGS) args.push(...process.env.SURF_CHROME_ARGS.split(' ').filter(Boolean)); // extra Chrome flags (tests)
     args.push('about:blank'); // tabs are restored after attach, once fast mode and page hooks are in place
     const T = [performance.now()];
     const mark = (n) => { if (process.env.SURF_DEBUG) T.push(n + ' ' + Math.round(performance.now() - T[0])); };
@@ -512,7 +566,16 @@ export class Session {
 
     this.startedAt = Date.now();
     this.reattached = false;
-    try { await this.#connect(found.ws, headed, proc.pid, found.port); } catch (e) { killTree(proc.pid); throw e; }
+    // Attaching waits for every open tab to answer. One that never does (a half-restored tab, a hung page)
+    // used to fail the whole start for good. Kill this Chrome, sweep the profile and try once more, patiently.
+    try { await this.#connect(found.ws, headed, proc.pid, found.port, attempt === 1 ? 15000 : 45000); } catch (e) {
+      killTree(proc.pid);
+      if (attempt > 1 || !/timeout/i.test(e.message)) throw e;
+      console.log(`[${new Date().toISOString()}] attach timed out, relaunching Chrome once: ${e.message.split('\n')[0]}`);
+      await waitExit(proc.pid, 5000);
+      await this.#freeProfile();
+      return this.launch(headed, urls, cur, 2);
+    }
     mark('connect');
     this.extDebug = extOn;
     this.extLoaded = null;
@@ -589,7 +652,7 @@ export class Session {
       await this.#freeProfile(true);
       await this.launch(false, tabs, cur);
     }
-    const n = tabs.filter(restorable).length;
+    const n = cleanTabs(tabs, cur).urls.length;
     if (lost) this.notice = `Chrome had closed. Relaunched headless${n ? ` and restored ${n} tab${n > 1 ? 's' : ''}` : ''}.`;
     if (lost || n) console.log(`[${new Date().toISOString()}] relaunched headless, restored ${n} tab(s)`);
   }
