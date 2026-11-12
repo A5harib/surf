@@ -11,6 +11,7 @@ Still open, for the cases a tick cannot pass (picture puzzles, a site that refus
 2. Detect the solve (token field filled, challenge frame gone, page moved on), close the window and return to headless without the person closing anything.
 3. With `SURF_AGENT`, only the agent that hit the wall waits.
 4. No solving services.
+5. Handoff without a reload. Today it restarts Chrome with a window, and a page that keeps its state in the tab (Indeed's apply form) comes back blank. Show the same headless tab instead, for example a local viewer page fed by Page.startScreencast that forwards clicks and keys.
 
 ## Other open items
 

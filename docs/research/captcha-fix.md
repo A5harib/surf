@@ -42,3 +42,22 @@ Without `Runtime.enable`, console messages do not stream in. `surf console` now 
 - Picture puzzles, sliders and audio still go to the person through `surf handoff`.
 - 2captcha.com's demo page returns Cloudflare's "Attention Required" block page. That is an IP or firewall rule, not a challenge, and nothing in the browser changes it.
 - Sites that rate limit an account (many form submits in a few minutes) will still escalate. The skill tells agents to space submits 60 to 90 s apart.
+
+## Follow-up, same day: Indeed's submit CAPTCHA
+
+After the fix above, four Indeed applications went through between 16:14 and 16:22. From the fifth on, the review
+page showed an "I'm not a robot" box, and ticking it opened a picture puzzle. The same profile scored 0.9 on a
+reCAPTCHA v3 score page at that moment, so the browser's fingerprint was not the reason.
+
+What surf's input looked like to a script on the page: the pointer appeared on the target and pressed in the same
+millisecond, and text arrived with no key events. reCAPTCHA is loaded on every apply page and scores that.
+
+Change: on a page that loads a reCAPTCHA, hCaptcha or Turnstile script, clicks travel along a curve, rest, press and
+hold, and text up to 120 characters is typed key by key (`careful()` in `src/fastact.js`). Other pages keep the fast
+path. `test/auth` records the events on a fixture page and checks both.
+
+Not proven: that this keeps Indeed from showing the box. It can only be measured by applying, and Indeed also counts
+submits per account. Yesterday the box came after 14 submits, today after 4.
+
+Known gap: `surf handoff` restarts Chrome with a window, which reloads the tab. Indeed's apply form keeps its draft
+in the tab, so the person gets a blank page. A puzzle on Indeed cannot be handed over today; save the job instead.

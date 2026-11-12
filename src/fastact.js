@@ -26,6 +26,8 @@
 //  * snap (and any read command) should call quiet() first: it is one evaluate and returns at once if
 //    nothing mutated in the last 40ms, so a snapshot never shows a half-rendered result.
 
+import { isoEval } from './iso.js';
+
 const K = Symbol.for('surf.q');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const race = (p, ms) => { let t; return Promise.race([Promise.resolve(p).catch(() => undefined), new Promise((r) => { t = setTimeout(r, ms); })]).finally(() => clearTimeout(t)); };
@@ -69,7 +71,7 @@ const PRE = ([id, sel, mode, text]) => {
   let t = document.elementFromPoint(x, y);
   while (t && t.shadowRoot && t.shadowRoot.elementFromPoint) { const u = t.shadowRoot.elementFromPoint(x, y); if (!u || u === t) break; t = u; }
   if (!t || (t !== e && !e.contains(t) && !t.contains(e))) return { fb: 'covered' };
-  return { x, y, n0: q.n, t0: performance.now(), download: !!e.closest('a[download]') };
+  return { x, y, w: r.width, h: r.height, n0: q.n, t0: performance.now(), download: !!e.closest('a[download]') };
 };
 
 // After the action: when asked, wait until the DOM has been still for `quiet` ms, counted from the later of the last
@@ -146,6 +148,43 @@ export async function begin(page, nav) {
   return { h, tg, sig: h.sig, dcl: h.dcl, targets: tg.n, pre: new Set(nav ? nav.inflight : []) };
 }
 
+// ---- careful input ---------------------------------------------------------------------------
+//
+// reCAPTCHA, hCaptcha and Turnstile score a visit by what the pointer and keyboard did on the page. The fast path
+// is honest about being a machine: the pointer appears on the target and presses in the same millisecond, and text
+// arrives with no key events. Measured 2026-11-12 on Indeed: four applications went through, then every submit got
+// an "I'm not a robot" box that opened a picture puzzle, while the same profile scored 0.9 on a reCAPTCHA v3 page.
+// So on a page that loads one of those scripts, input takes the slow road: the pointer travels to the target along
+// a curve, rests, presses and holds; short text is typed key by key. Costs 150 to 400 ms per action, only there.
+// SURF_INPUT=fast turns it off, SURF_INPUT=careful turns it on everywhere.
+const rnd = (a, b) => a + Math.random() * (b - a);
+const CAREFUL = new WeakMap(); // page -> { url, on, t }
+const POINTER = new WeakMap(); // page -> { x, y } where the pointer was left
+const SCORED = `!!document.querySelector('script[src*="recaptcha"],script[src*="hcaptcha.com"],script[src*="challenges.cloudflare.com"],iframe[src*="recaptcha"],iframe[src*="hcaptcha.com"],.grecaptcha-badge')`;
+export async function careful(page) {
+  const mode = process.env.SURF_INPUT;
+  if (mode === 'fast') return false;
+  if (mode === 'careful') return true;
+  const url = page.url(), c = CAREFUL.get(page);
+  if (c && c.url === url && (c.on || Date.now() - c.t < 3000)) return c.on;
+  const on = !!(await race(isoEval(page, SCORED), 400));
+  CAREFUL.set(page, { url, on, t: Date.now() });
+  return on;
+}
+// Pointer travel from where it was to (x, y): an eased curve with a sideways bow, 8 to 16 real mouse events.
+async function travel(page, c, x, y) {
+  const from = POINTER.get(page) || { x: rnd(200, 900), y: rnd(150, 600) };
+  const dist = Math.hypot(x - from.x, y - from.y);
+  const steps = Math.round(Math.min(16, Math.max(8, dist / 45)));
+  const bow = rnd(-0.12, 0.12) * dist, nx = -(y - from.y) / (dist || 1), ny = (x - from.x) / (dist || 1);
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps, e = t * t * (3 - 2 * t), k = Math.sin(Math.PI * t) * bow;
+    await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + (x - from.x) * e + nx * k, y: from.y + (y - from.y) * e + ny * k });
+    await sleep(rnd(6, 16));
+  }
+  POINTER.set(page, { x, y });
+}
+
 // ---- actions -------------------------------------------------------------------------------
 
 const isRef = /^@?(f\d+)?e\d+$/;
@@ -167,8 +206,22 @@ export async function click(page, t, nav, kind = 'left') {
   const r = await page.evaluate(PRE, [tgt[0], tgt[1], box ? kind : 'click']);
   if (r.fb) return r;
   if (r.noop) return { done: true, noop: true };
-  const c = ctx.h.c, { x, y } = r;
+  const c = ctx.h.c;
+  let { x, y } = r;
+  const slow = await careful(page);
+  if (slow) { // not the dead centre, and the pointer has to get there
+    x += rnd(-0.2, 0.2) * Math.min(r.w, 60); y += rnd(-0.2, 0.2) * Math.min(r.h, 30);
+    await travel(page, c, x, y);
+    await sleep(rnd(50, 140));
+  }
   const ev = (type, button, buttons, clickCount) => c.send('Input.dispatchMouseEvent', { type, x, y, button, buttons, clickCount });
+  if (slow && (kind === 'left' || box)) { // press, hold, release: a pipelined pair lands in the same millisecond
+    await ev('mousePressed', 'left', 1, 1);
+    await sleep(rnd(45, 110));
+    await ev('mouseReleased', 'left', 0, 1);
+    if (box && await page.evaluate(STATE_OF, [tgt[0], tgt[1]]).catch(() => null) !== (kind === 'check')) return { done: true, ctx, n0: r.n0, t0: r.t0, wait: true, unchanged: true };
+    return { done: true, ctx, n0: r.n0, t0: r.t0, download: kind === 'left' && r.download, wait: true };
+  }
   const seq = [c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })];
   if (kind === 'right') seq.push(ev('mousePressed', 'right', 2, 1), ev('mouseReleased', 'right', 0, 1));
   else if (kind !== 'hover') seq.push(ev('mousePressed', 'left', 1, 1), ev('mouseReleased', 'left', 0, 1));
@@ -189,7 +242,11 @@ export async function fill(page, t, text, nav) {
   const ctx = await begin(page, nav);
   const r = await page.evaluate(PRE, [tgt[0], tgt[1], 'fill', text]);
   if (r.fb) return r;
-  await ctx.h.c.send('Input.insertText', { text });
+  // Short text on a scored page is typed, key by key. Long text goes in at once, as a paste would.
+  if (text.length <= 120 && await careful(page)) {
+    await sleep(rnd(60, 160));
+    for (const ch of text) { await page.keyboard.type(ch); await sleep(rnd(22, 75)); }
+  } else await ctx.h.c.send('Input.insertText', { text });
   return { done: true, ctx, n0: r.n0, t0: r.t0, wait: false };
 }
 

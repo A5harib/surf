@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>Scored</title><h1>Apply</h1>
+<!-- With ?scored=1 the page carries a reCAPTCHA script tag (a local 404, the tag is what surf looks for). -->
+<input id="name" name="name"><button id="go" type="button" style="margin:200px 0 0 400px;padding:12px 40px">Continue</button>
+<script>
+if (new URLSearchParams(location.search).get('scored')) { const s = document.createElement('script'); s.src = '/recaptcha/api.js'; document.head.append(s); }
+const R = window.rec = { moves: 0, movesBeforeDown: 0, hold: -1, keydowns: 0, keyups: 0, inputs: 0, clicks: 0, trusted: true };
+let down = 0;
+addEventListener('mousemove', (e) => { R.moves++; R.trusted &&= e.isTrusted; }, true);
+addEventListener('mousedown', () => { R.movesBeforeDown = R.moves; down = performance.now(); }, true);
+addEventListener('mouseup', () => { R.hold = Math.round(performance.now() - down); }, true);
+addEventListener('click', (e) => { R.clicks++; R.trusted &&= e.isTrusted; }, true);
+addEventListener('keydown', () => R.keydowns++, true);
+addEventListener('keyup', () => R.keyups++, true);
+addEventListener('input', () => R.inputs++, true);
+</script>

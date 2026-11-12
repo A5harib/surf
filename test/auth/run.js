@@ -141,6 +141,25 @@ try {
     eq(r.child.h.architecture, 'x86'); eq(r.child.ua, r.top.ua);
     lacks(r.child.ua, 'Headless');
   });
+  // ---- careful input on pages that load a CAPTCHA scoring script ----
+  const recOf = async () => { let r = must(await S(['eval', 'return window.rec'])); while (typeof r === 'string') r = JSON.parse(r); return r; };
+  await test('scored page: the pointer travels, the press is held, text is typed with key events', async () => {
+    must(await S(['open', A('/scored.html?scored=1')]));
+    must(await S(['fill', '#name', 'Asharib']));
+    must(await S(['click', '#go']));
+    const r = await recOf();
+    if (r.movesBeforeDown < 6) throw new Error(`only ${r.movesBeforeDown} mouse moves before the press`);
+    if (r.hold < 30) throw new Error(`press held ${r.hold}ms`);
+    eq(r.keydowns, 7); eq(r.keyups, 7); eq(r.clicks, 1); eq(r.trusted, true);
+    eq(must(await S(['eval', 'return document.querySelector("#name").value'])).replace(/"/g, ''), 'Asharib');
+  });
+  await test('plain page: the fast path is unchanged (one move, no key events)', async () => {
+    must(await S(['open', A('/scored.html')]));
+    must(await S(['fill', '#name', 'Asharib']));
+    must(await S(['click', '#go']));
+    const r = await recOf();
+    eq(r.movesBeforeDown, 1); eq(r.keydowns, 0); eq(r.clicks, 1);
+  });
   await test('a hint shows once per wall, not on every action', async () => {
     has(await openAt('/recaptcha.html'), 'hint:');
     lacks(must(await S('snap')), 'hint:');
