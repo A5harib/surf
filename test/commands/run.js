@@ -259,7 +259,7 @@ try {
   await test('console buffer and --clear', async () => {
     must(await S('click #log-btn'));
     const out = must(await S('console'));
-    has(out, '[log] hello log'); has(out, '[warn] careful'); has(out, '[error] bad thing'); has(out, '{a: 1}'); has(out, 'boom async');
+    has(out, '[log] hello log'); has(out, '[warn] careful'); has(out, '[error] bad thing'); match(out, /\{"?a"?: ?1\}/); has(out, 'boom async');
     has(must(await S('console --clear')), 'cleared');
     eq(must(await S('console')), '(no console messages)');
   });

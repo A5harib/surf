@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>Trap</title>
+<!-- A page that watches its own world for anyone asking about CAPTCHA markers, the way a Cloudflare challenge does. -->
+<script>
+window.trapped = [];
+for (const P of [Document.prototype, Element.prototype]) for (const m of ['querySelector', 'querySelectorAll']) {
+  const real = P[m];
+  P[m] = function (sel) { if (/turnstile|captcha|challenge|sitekey/i.test(String(sel))) window.trapped.push(String(sel).slice(0, 60)); return real.apply(this, arguments); };
+}
+</script>
+<h1>Trap</h1><div class="cf-turnstile"></div><input type="hidden" name="cf-turnstile-response">
+<button id="b" onclick="this.textContent='clicked'">Go</button>

@@ -53,7 +53,12 @@ BROWSER
   surf batch "open x.com ;; snap"  many commands, one call (or pipe lines on stdin)
 
 SIGN-IN WALLS AND HANDOFF
-  CAPTCHA, 2FA code, email link, passkey, "verify you are human": ask the user, then run
+  Boxes to tick (Cloudflare "Verify you are human", reCAPTCHA and hCaptcha "I'm not a robot"): surf
+  ticks them itself and prints  note: ticked the ... box.  Nothing for you to do.
+  If the site refuses the tick, surf says so and stops trying there for 10 minutes. Do not retry in
+  a loop: wait, slow down (60 to 90s between form submits on one site), then open the page again.
+  SURF_CAPTCHA=off leaves every box alone.
+  Picture puzzle, 2FA code, email link, passkey: ask the user, then run
     surf handoff "solve the captcha and press Sign up" --url "**/welcome"
   It reopens your tabs in a visible window with a banner, waits, then goes back to headless.
   It is done when --url matches, --text appears, --gone disappears, the person closes the
@@ -63,7 +68,7 @@ SIGN-IN WALLS AND HANDOFF
   Google refuses sign-in while surf is attached, so for Google accounts use surf show instead.
   Other commands wait until the handoff ends. Give your shell a long timeout or run it in the background.
   After open and after actions surf adds one hint line when it sees a wall:
-    hint: CAPTCHA detected (recaptcha) | bot check detected | login page | sign-up form
+    hint: CAPTCHA detected (recaptcha: only when ticking the box was not enough) | bot check detected | login page | sign-up form
           | a verification code is requested
   Each hint shows once per wall, not on every click.
   FedCM account choosers (Google One Tap, some "Continue with Google" buttons) have no window in

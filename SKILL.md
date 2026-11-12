@@ -42,8 +42,16 @@ Never ask for a password and never type one the user did not give you for this t
 - Not signed in: tell the user "Run `surf show`, sign in in the window that opens, then close it."
   `show` is a plain Chrome with no automation, so Google and other strict sites accept it.
   Your commands are refused until the window is closed. Then carry on; the login persists.
-- CAPTCHA, verification code, email link, "verify you are human" mid-flow (surf prints a
-  `hint:` line when it sees one): run `surf handoff "what the person should do" --url "**/next-page"`.
+- "Verify you are human" and "I'm not a robot" boxes (Cloudflare Turnstile, reCAPTCHA, hCaptcha): surf
+  ticks them itself and prints `note: ticked the ... box`. Carry on, nothing to do, do not tell the user.
+- A `hint:` that says surf ticked the box but the site refused, or that the site is cooling down: the
+  site is rate limiting this network or account. Do not retry and do not open more tabs there. Work on
+  something else for about 10 minutes, then open the page again. Retries make the block last longer.
+- Submitting many forms on one site (job applications, sign-ups, posts): leave 60 to 90 seconds between
+  submits and confirm each one landed before the next. Ten submits in ten minutes is what gets an
+  account a CAPTCHA on every page.
+- Picture puzzle, verification code, email link (surf prints a `hint:` line when it sees one):
+  run `surf handoff "what the person should do" --url "**/next-page"`.
   It shows the page to the person, waits until they finish, then hands it back to you.
   Give the shell call a long timeout (up to 10 min) or run it in the background.
 

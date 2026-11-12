@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>hints</title>
+<script>
+(async () => {
+  const h = navigator.userAgentData ? await navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platformVersion', 'architecture', 'bitness', 'uaFullVersion']) : null;
+  const w = await new Promise((r) => { try { const wk = new Worker(URL.createObjectURL(new Blob(['(async()=>postMessage({ua:navigator.userAgent,h:navigator.userAgentData?await navigator.userAgentData.getHighEntropyValues(["fullVersionList","platformVersion"]):null}))()']))); wk.onmessage = (e) => r(e.data); setTimeout(() => r('timeout'), 2000); } catch (e) { r(String(e)); } });
+  parent.postMessage({ ua: navigator.userAgent, lang: navigator.languages, h, w }, '*');
+})();
+</script>

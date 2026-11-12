@@ -103,6 +103,44 @@ try {
     lacks(await openAt('/plain.html'), 'hint:');
     lacks(await openAt('/badge.html'), 'hint:');
   });
+  // ---- boxes surf ticks itself (needs the network: real widgets on the vendors' own test keys) ----
+  const L = (page) => A(page).replace('127.0.0.1', 'localhost'); // the test keys accept localhost
+  const token = async (name) => Number(must(await S(['eval', `return (document.querySelector('[name="${name}"]')?.value || '').length`])));
+  await test('Turnstile box is ticked, no hint, the form holds its answer', async () => {
+    const out = must(await S(['open', L('/turnstile-live.html')]));
+    has(out, 'note: ticked the Cloudflare'); lacks(out, 'hint:');
+    if (!(await token('cf-turnstile-response') > 20)) throw new Error('no Turnstile token');
+    lacks(must(await S('snap')), 'note:', 'a ticked box is reported once');
+  });
+  await test('reCAPTCHA box is ticked', async () => {
+    const out = must(await S(['open', L('/recaptcha-live.html')]));
+    has(out, 'note: ticked the reCAPTCHA'); lacks(out, 'hint:');
+    if (!(await token('g-recaptcha-response') > 20)) throw new Error('no reCAPTCHA token');
+  });
+  await test('hCaptcha box is ticked', async () => {
+    const out = must(await S(['open', L('/hcaptcha-live.html')]));
+    has(out, 'note: ticked the hCaptcha'); lacks(out, 'hint:');
+    if (!(await token('h-captcha-response') > 20)) throw new Error('no hCaptcha token');
+  });
+  await test("the wall check never asks the page's own world about CAPTCHA markers", async () => {
+    must(await S(['open', A('/trap.html')]));
+    must(await S('click #b')); must(await S('snap')); must(await S('text'));
+    let r = must(await S(['eval', 'return window.trapped']));
+    while (typeof r === 'string' && r) r = JSON.parse(r);
+    if (r.length) throw new Error(`the page saw surf ask for: ${r.join(' , ')}`);
+  });
+  await test('a cross-origin iframe and its worker see the same full client hints as the page', async () => {
+    must(await S(['open', A(`/oopif.html?p=${app.port}`)]));
+    must(await S('wait 1500'));
+    let r = must(await S(['eval', 'return { top: window.top_, child: window.child }']));
+    while (typeof r === 'string') r = JSON.parse(r);
+    const full = (h) => JSON.stringify([h.brands, h.fullVersionList, h.platformVersion]);
+    if (!r.child) throw new Error('the iframe never reported');
+    if (!r.top.h.fullVersionList.length || !r.top.h.platformVersion) throw new Error('top page has empty hints');
+    eq(full(r.child.h), full(r.top.h)); eq(full(r.child.w.h), full(r.top.h));
+    eq(r.child.h.architecture, 'x86'); eq(r.child.ua, r.top.ua);
+    lacks(r.child.ua, 'Headless');
+  });
   await test('a hint shows once per wall, not on every action', async () => {
     has(await openAt('/recaptcha.html'), 'hint:');
     lacks(must(await S('snap')), 'hint:');

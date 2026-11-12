@@ -10,6 +10,9 @@ import * as snap from './snapshot.js';
 import * as fast from './fastact.js';
 import * as sites from './sites.js';
 import * as fedcm from './fedcm.js';
+import * as captcha from './captcha.js';
+import { isoEval } from './iso.js';
+import { driver } from './browser.js';
 import { SHOTS, HOME, PROFILE } from './paths.js';
 
 // Sibling modules are optional: a missing or broken one must not stop the daemon booting.
@@ -98,6 +101,43 @@ function uniquePath(dir, name) {
   let p = path.join(dir, name);
   for (let i = 1; fs.existsSync(p); i++) p = path.join(dir, `${base} (${i})${ext}`);
   return p;
+}
+
+// The stealth driver never sends Runtime.enable, so console.log calls and page errors do not stream in.
+// Chrome keeps them per page and replays them when Runtime is enabled, so `surf console` enables it for the
+// few milliseconds of the read and turns it off again. Messages from before the last navigation are gone.
+async function pullConsole(page, st) {
+  if (!driver.stealth) return;
+  let cdp;
+  try {
+    cdp = await page.context().newCDPSession(page);
+    const got = [];
+    cdp.on('Runtime.consoleAPICalled', (e) => got.push(e));
+    cdp.on('Runtime.exceptionThrown', (e) => got.push({ ...e, err: e.exceptionDetails }));
+    await cdp.send('Runtime.enable');
+    const mark = st.conMark || 0;
+    for (const e of got) {
+      if (!(e.timestamp > mark)) continue;
+      st.conMark = Math.max(st.conMark || 0, e.timestamp);
+      if (e.err) {
+        const d = e.err.exception?.description || e.err.text || '';
+        push(st.console, { type: 'pageerror', text: clip(d.split('\n')[0].replace(/^(Uncaught )?(\w*Error: )?/, ''), 400), at: '' });
+        continue;
+      }
+      const parts = [];
+      for (const a of e.args || []) {
+        if ('value' in a) parts.push(typeof a.value === 'string' ? a.value : JSON.stringify(a.value));
+        else if (a.objectId && a.type === 'object' && a.subtype !== 'error') {
+          const r = await cdp.send('Runtime.callFunctionOn', { objectId: a.objectId, returnByValue: true, functionDeclaration: 'function(){try{return JSON.stringify(this)}catch(e){return String(this)}}' }).catch(() => null);
+          parts.push(r?.result?.value ?? a.description ?? '?');
+        } else parts.push((a.description || a.unserializableValue || String(a.type)).split('\n')[0]);
+      }
+      const fr = e.stackTrace?.callFrames?.[0];
+      const type = e.type === 'warning' ? 'warn' : e.type;
+      push(st.console, { type, text: parts.join(' '), at: fr?.url ? `${fr.url.split('/').pop().split('?')[0]}:${fr.lineNumber + 1}` : '' });
+    }
+    await cdp.send('Runtime.disable').catch(() => {});
+  } catch {} finally { await cdp?.detach().catch(() => {}); }
 }
 
 function hookPage(page) {
@@ -347,7 +387,7 @@ const EFFECT = /\.\s*(click|submit|requestSubmit|dispatchEvent|reload)\s*\(|\blo
 async function usable(page, st) {
   if (page.isClosed()) return null;
   const fresh = () => st.inflight.size > 0;
-  const pre = await race(page.evaluate(`(${READY})(${BLOCKERS})`), 900);
+  const pre = await race(isoEval(page, `(${READY})(${BLOCKERS})`), 900);
   if (pre?.still && !pre.splash && !fresh()) return pre;
   await race(page.evaluate(QUIET, [60, 400]), 900);
   if (fresh()) {
@@ -406,7 +446,7 @@ async function act(s, f, fn) {
   const origin = page;
   if (!np && !page.isClosed()) {
     if (info.fast) { // fast path: one barrier, navigation commit and a click's own fetch; the quiet windows run after the reply (src/fastact.js)
-      const a = await fast.finish(page, st, { navCount: mark, docLoads: docs }, info.fast, { skip: () => events.some((e) => e.kind === 'download' && e.t >= t0), look: String(BLOCKERS) });
+      const a = await fast.finish(page, st, { navCount: mark, docLoads: docs }, info.fast, { skip: () => events.some((e) => e.kind === 'download' && e.t >= t0) });
       rest = a.rest;
       if (a.look !== undefined) look = { b: a.look };
       if (a.popup && !popup()) await until(popup, 2000); // a new tab exists; Playwright's 'page' event is a few ms behind
@@ -747,6 +787,8 @@ const LINKS = () => [...document.querySelectorAll('a[href]')].map((a) => ({ text
 // ---------------------------------------------------------------------------
 // Blockers: CAPTCHA, bot checks, one-time codes, login and sign-up forms. One cheap look inside
 // the page after open and after actions, so the agent learns about a wall in the same reply.
+// Always run through isoEval, never page.evaluate: Cloudflare fails a challenge when the page's own
+// world is asked for its markers (src/iso.js).
 // ---------------------------------------------------------------------------
 const BLOCKERS = () => {
   const shown = (e) => {
@@ -758,22 +800,25 @@ const BLOCKERS = () => {
   const KIND = [[/hcaptcha/i, 'hcaptcha'], [/recaptcha/i, 'recaptcha'], [/challenges\.cloudflare\.com|turnstile|cloudflare security challenge/i, 'turnstile'],
     [/arkoselabs|funcaptcha|arkose/i, 'arkose'], [/geetest/i, 'geetest'], [/captcha-delivery|datadome/i, 'datadome']];
   const kindOf = (s) => (KIND.find(([re]) => re.test(s)) || [])[1];
+  // A widget that already holds its answer (ticked by surf or by a person) is not a wall any more.
+  const TOKEN = { recaptcha: '[name="g-recaptcha-response"]', hcaptcha: '[name="h-captcha-response"]', turnstile: '[name="cf-turnstile-response"]' };
+  const solved = (k) => !!TOKEN[k] && [...document.querySelectorAll(TOKEN[k])].some((e) => (e.value || '').length > 20);
   for (const fr of document.querySelectorAll('iframe')) {
     const src = fr.getAttribute('src') || '';
     const k = kindOf(src) || kindOf(fr.title || '') || (fr.hasAttribute('data-hcaptcha-widget-id') ? 'hcaptcha' : '');
     // An invisible widget that escalates to an image challenge keeps size=invisible in its src (claude.ai login), so only small ones are skipped.
     const fr2 = fr.getBoundingClientRect(), big = fr2.width >= 200 && fr2.height >= 200;
-    if (!k || (/size=invisible/.test(src) && !big) || fr.closest('.grecaptcha-badge') || !shown(fr)) continue;
+    if (!k || solved(k) || (/size=invisible/.test(src) && !big) || fr.closest('.grecaptcha-badge') || !shown(fr)) continue;
     return { kind: 'captcha', detail: k, key: `captcha ${k}` };
   }
   for (const [sel, k] of [['.g-recaptcha:not([data-size=invisible])', 'recaptcha'], ['.h-captcha:not([data-size=invisible])', 'hcaptcha'], ['.cf-turnstile', 'turnstile'], ['#px-captcha', 'perimeterx'], ['.geetest_holder', 'geetest'], ['#FunCaptcha, [id^=arkose]', 'arkose']]) {
     const e = document.querySelector(sel);
-    if (e && shown(e)) return { kind: 'captcha', detail: k, key: `captcha ${k}` };
+    if (e && shown(e) && !solved(k)) return { kind: 'captcha', detail: k, key: `captcha ${k}` };
   }
   // A widget container is on the page but its iframe has not rendered yet: worth one more look shortly.
   const waiting = !!document.querySelector('.g-recaptcha:not([data-size=invisible]), .h-captcha:not([data-size=invisible]), .cf-turnstile, [data-sitekey]:not([data-size=invisible])');
   const title = document.title || '';
-  if (/^(just a moment|attention required|checking your browser|one more step)/i.test(title) || document.querySelector('#challenge-running, #challenge-stage, #cf-challenge-running, form#challenge-form, [id^=cf-chl], .cf-browser-verification')) {
+  if (/^(just a moment|attention required|checking your browser|one more step)/i.test(title) || document.querySelector('#challenge-running, #challenge-stage, #cf-challenge-running, form#challenge-form, .cf-browser-verification') || (document.querySelector('[id^=cf-chl]') && !solved('turnstile'))) {
     return { kind: 'bot', detail: 'cloudflare', key: 'bot cloudflare' };
   }
   const heads = [title, ...[...document.querySelectorAll('h1, h2, [role=heading]')].slice(0, 4).map((h) => h.innerText || '')].join(' | ');
@@ -817,10 +862,12 @@ async function hintFor(page, s, pre) {
 
 async function wallHint(page, pre) {
   if (!page || page.isClosed()) return '';
-  let r = pre && 'b' in pre ? pre.b : await race(page.evaluate(BLOCKERS), 300);
+  const kept = KEPT.get(page);
+  if (kept) { KEPT.delete(page); if (kept.run && kept.run === liveRun.getStore()) return kept.text; }
+  let r = pre && 'b' in pre ? pre.b : await race(isoEval(page, `(${BLOCKERS})()`), 300);
   for (let i = 0; i < 6 && r?.waiting && r.kind !== 'captcha' && !page.isClosed(); i++) { // widget still loading
     await sleep(250);
-    const again = await race(page.evaluate(BLOCKERS), 300);
+    const again = await race(isoEval(page, `(${BLOCKERS})()`), 300);
     if (again === undefined) break;
     r = again;
   }
@@ -829,8 +876,30 @@ async function wallHint(page, pre) {
   const key = r?.key || '';
   if (key === (LAST_HINT.get(page) || '')) return '';
   LAST_HINT.set(page, key);
-  return r ? HINT[r.kind](r.detail) : '';
+  if (!r) return '';
+  // A box to tick (Turnstile, reCAPTCHA, hCaptcha): surf ticks it. Only a picture puzzle or a refusal reaches the person.
+  const kind = captcha.kindOf(r);
+  if (!kind) return HINT[r.kind](r.detail);
+  const cool = captcha.cooling(page);
+  if (cool) return keep(page, `hint: ${r.detail} check, and this site refused surf's tick a few minutes ago. Do not retry in a loop: every failed try makes the block last longer. Work on something else and come back in about ${cool} min, or ask the user, then run: surf handoff "complete the check"`);
+  const c = await captcha.clear(page, kind).catch((e) => ({ ok: false, tried: false, why: oneLine(e) }));
+  if (c.ok) {
+    LAST_HINT.set(page, '');
+    if (!c.navigated) return keep(page, `note: ${c.how}. Carry on.`);
+    await fast.settleNav(page, pst(page), { cap: NAV_CAP }).catch(() => {});
+    const now = await race(page.evaluate(() => [document.title, location.href]), 1500);
+    return keep(page, `note: ${c.how}. The page is now: ${now ? `${now[0]} ${now[1]}` : page.url()}`);
+  }
+  const hint = HINT[r.kind](r.detail);
+  if (!c.tried) return hint;
+  const tail = /puzzle/.test(c.why) ? 'Ask the user, then run: surf handoff "solve the captcha"'
+    : 'The site is rate limiting this network or account, so do not retry in a loop: each failed try makes the block last longer. Slow down, work on something else for about 10 min, then open the page again. If it must be now, ask the user, then run: surf handoff "complete the check"';
+  return keep(page, `hint: ${r.kind === 'bot' ? 'bot check' : 'CAPTCHA'} detected (${r.detail}). surf ticked the box but ${c.why}. ${tail}`);
 }
+// A check that navigates the page makes the command read the page again (survive), and the second look finds no
+// wall. Keep what the first look learned so the same command still reports it.
+const KEPT = new WeakMap();
+const keep = (page, text) => { KEPT.set(page, { text, run: liveRun.getStore() }); return text; };
 
 // ---------------------------------------------------------------------------
 // Handoff: a person does one step in a visible window, then the agent carries on.
@@ -1492,7 +1561,9 @@ export const commands = {
 
   // console [--clear] [--max N]
   async console(s, a, f) {
-    const st = pst(await s.page());
+    const page = await s.page();
+    const st = pst(page);
+    await pullConsole(page, st);
     if (f.clear) { const n = st.console.length; st.console.length = 0; return `cleared ${n} messages`; }
     const rows = st.console.slice(-(f.max ? Number(f.max) : 50));
     return rows.length ? rows.map((r) => `[${r.type}] ${clip(r.text, 300)}${r.at ? `  (${r.at})` : ''}`).join('\n') : '(no console messages)';

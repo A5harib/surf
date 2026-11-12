@@ -1,20 +1,16 @@
 # To do
 
-## CAPTCHA handoff: call the person only for the CAPTCHA
+## CAPTCHA: what is left for the person
 
-When an agent hits a CAPTCHA, surf brings that exact page to the front, the person solves it, and the agent carries on alone.
+Done on 2026-11-12: the wall check no longer trips Cloudflare (`src/iso.js`), surf ticks Turnstile, reCAPTCHA
+and hCaptcha boxes itself (`src/captcha.js`), and every iframe and worker gets the full client hints (`src/hints.js`). See `docs/research/captcha-fix.md`.
 
-1. surf detects the CAPTCHA (the existing `hint:` detector: reCAPTCHA, hCaptcha including the escalated image challenge, Turnstile, Amazon's checkbox checkpoint).
-2. It prints the page URL and opens that tab in a visible window in front of the person, with the same cookies and session. It also sends a desktop notification: "surf needs you: solve the CAPTCHA on <site>".
-3. surf watches the page and detects when the CAPTCHA is solved: the challenge iframe is gone, the response token field is filled, or the page navigates away.
-4. As soon as it is solved, surf closes the visible tab, goes back to headless, and returns control to the agent's CLI call with the page state. The agent continues without the person.
-5. The person never does anything except the CAPTCHA. No sign-in steps, no closing windows, no telling the agent they are done.
+Still open, for the cases a tick cannot pass (picture puzzles, a site that refuses the tick):
 
-Notes:
-- Build on `surf handoff`, which already shows the page and waits. What is new is auto-triggering on detection, the notification, solve detection without a `--url` or `--text` condition, and closing the window by itself.
-- With `SURF_AGENT`, only the agent that hit the CAPTCHA waits. Others keep running.
-- Time out after 10 minutes with a clear error, and leave the tab open for the person.
-- No automated solving and no solving services. The person solves it.
+1. Open only that tab in a visible window with a desktop notification, instead of asking the agent to run `surf handoff`.
+2. Detect the solve (token field filled, challenge frame gone, page moved on), close the window and return to headless without the person closing anything.
+3. With `SURF_AGENT`, only the agent that hit the wall waits.
+4. No solving services.
 
 ## Other open items
 

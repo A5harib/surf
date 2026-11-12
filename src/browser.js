@@ -20,6 +20,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { PROFILE, CHROME_STATE } from './paths.js';
 import * as fedcm from './fedcm.js';
 import { extList, loadAll, soloState } from './extensions.js';
+import * as hints from './hints.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIN = process.platform === 'win32';
@@ -50,14 +51,19 @@ const freePort = () => new Promise((resolve, reject) => {
 async function wsFor(port) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
-    if (r.ok) return { port, ws: (await r.json()).webSocketDebuggerUrl };
+    if (r.ok) { const j = await r.json(); return { port, ws: j.webSocketDebuggerUrl, version: (j.Browser || '').match(/\d+\.\d+\.\d+\.\d+/)?.[0] || null }; }
   } catch {}
   return null;
 }
 
 // Playwright costs ~400ms to import. Load it lazily so it overlaps with Chrome booting.
 let pwLoad;
-const pw = () => (pwLoad ||= import('playwright-core').then((m) => m.chromium));
+// rebrowser-playwright-core is Playwright with one change that matters here: it never sends Runtime.enable,
+// which a page can detect (bot-detector.rebrowser.net "runtimeEnableLeak": red with stock Playwright, green
+// with this, both over connectOverCDP). SURF_DRIVER=playwright goes back to the stock driver.
+const DRIVER = process.env.SURF_DRIVER === 'playwright' ? 'playwright-core' : 'rebrowser-playwright-core';
+export const driver = { stealth: DRIVER !== 'playwright-core' };
+const pw = () => (pwLoad ||= import(DRIVER).catch(() => { driver.stealth = false; return import('playwright-core'); }).then((m) => m.chromium));
 
 export function findChrome() {
   if (process.env.SURF_CHROME) return process.env.SURF_CHROME;
@@ -83,7 +89,11 @@ function chromeVersion(exe) {
   if (versionCache !== undefined) return versionCache;
   // Windows chrome.exe prints nothing for --version; the version is a sibling folder name.
   try {
-    const dir = fs.readdirSync(path.dirname(exe)).find((d) => /^\d+\.\d+\.\d+\.\d+$/.test(d));
+    // During an update two version folders sit side by side. new_chrome.exe means the update has not been
+    // swapped in yet, so chrome.exe is still the older one; without it, chrome.exe is the newest.
+    const num = (v) => v.split('.').map(Number).reduce((a, n) => a * 100000 + n, 0);
+    const dirs = fs.readdirSync(path.dirname(exe)).filter((d) => /^\d+\.\d+\.\d+\.\d+$/.test(d)).sort((a, b) => num(a) - num(b));
+    const dir = fs.existsSync(path.join(path.dirname(exe), 'new_chrome.exe')) ? dirs[0] : dirs.at(-1);
     if (dir) return (versionCache = dir);
   } catch {}
   try { return (versionCache = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 5000 }).match(/\d+\.\d+\.\d+\.\d+/)?.[0] || null); } catch {}
@@ -101,12 +111,18 @@ function headlessUA(version) {
 // high-entropy hints empty). Measured: Reddit went from a reCAPTCHA wall 0/30 to through 16/16.
 function uaOverride(version) {
   const major = version.split('.')[0];
-  const brands = [{ brand: 'Google Chrome', version: major }, { brand: 'Chromium', version: major }, { brand: 'Not.A/Brand', version: '99' }];
+  // The brand list as Chrome itself builds it (GetGreasedUserAgentBrandVersion): the fake brand's punctuation,
+  // its version and the order all follow from the major version. A list that differs is a tell of its own.
+  const seed = Number(major), CH = [' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'];
+  const grease = { brand: `Not${CH[seed % 11]}A${CH[(seed + 1) % 11]}Brand`, version: ['8', '99', '24'][seed % 3] };
+  const order = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]][seed % 6];
+  const brands = [];
+  [grease, { brand: 'Chromium', version: major }, { brand: 'Google Chrome', version: major }].forEach((b, i) => { brands[order[i]] = b; });
   return {
     userAgent: headlessUA(version), acceptLanguage: 'en-US,en',
     platform: WIN ? 'Win32' : process.platform === 'darwin' ? 'MacIntel' : 'Linux x86_64',
     userAgentMetadata: {
-      brands, fullVersionList: brands.map((b) => ({ ...b, version: b.brand === 'Not.A/Brand' ? '99.0.0.0' : version })),
+      brands, fullVersionList: brands.map((b) => ({ ...b, version: b === grease ? `${grease.version}.0.0.0` : version })),
       fullVersion: version, platform: WIN ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux',
       platformVersion: WIN ? '10.0.0' : '', architecture: 'x86', model: '', mobile: false, bitness: '64', wow64: false,
     },
@@ -426,6 +442,8 @@ export class Session {
     this.port = port;
     this.closing = false;
     browser.on('disconnected', () => this.#gone(browser));
+    this.hints?.close(); this.hints = null;
+    if (!headed && this.ua) this.hints = await hints.start(ws, this.ua, (m) => console.log(`[${new Date().toISOString()}] ${m}`)).catch(() => null);
     this.context.on('page', (p) => { this.#track(p); this._cur = p; this.#snap(); });
     for (const p of this.context.pages()) this.#track(p);
     const pages = this.context.pages();
@@ -449,6 +467,7 @@ export class Session {
       this.lost = true;
       console.log(`[${new Date().toISOString()}] chrome disconnected (crash or window closed), last tabs: ${this.tabs.length}`);
     }
+    this.hints?.close(); this.hints = null;
     this.browser = this.context = this._cur = null;
     this.headed = false; // closing the visible window hands control back to headless
   }
@@ -564,6 +583,7 @@ export class Session {
       throw new Error('Chrome did not open a debugging port within 20s.');
     })()]);
 
+    if (!headed && found.version) this.ua = uaOverride(found.version); // the binary's own word beats the folder name
     this.startedAt = Date.now();
     this.reattached = false;
     // Attaching waits for every open tab to answer. One that never does (a half-restored tab, a hung page)
@@ -600,7 +620,7 @@ export class Session {
     if (!found || !await listening(found.port)) return false;
     const ours = st?.port === found.port;
     // The old daemon's per-page UA override died with its CDP sessions; set it up again before pages are tracked.
-    if (!(ours && st.headed)) { try { const v = chromeVersion(findChrome()); this.ua = v ? uaOverride(v) : null; } catch {} }
+    if (!(ours && st.headed)) { try { const v = found.version || chromeVersion(findChrome()); this.ua = v ? uaOverride(v) : null; } catch {} }
     try { await this.#connect(found.ws, ours && !!st.headed, ours && alive(st.pid) ? st.pid : null, found.port); } catch { return false; }
     this.startedAt = (ours && st.started) || Date.now();
     this.reattached = true;

@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>oopif</title><pre id="o"></pre>
+<script>
+addEventListener('message', (e) => { window.child = e.data; });
+(async () => { window.top_ = { ua: navigator.userAgent, h: await navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platformVersion', 'architecture', 'bitness', 'uaFullVersion']) };
+const f = document.createElement('iframe'); f.src = 'http://localhost:' + new URLSearchParams(location.search).get('p') + '/hints.html'; document.body.append(f); })();
+</script>
