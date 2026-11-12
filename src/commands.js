@@ -3,6 +3,7 @@
 //
 // Shape of an action: resolve target -> do it (with fallbacks) -> settle -> report.
 // Settling is event driven (navigation, DOM quiet, in-flight XHR), never a fixed sleep.
+import { capture as shotCapture } from './shot.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1497,7 +1498,7 @@ export const commands = {
     const file = path.resolve(out || path.join(SHOTS, `shot-${Date.now()}.${ext}`));
     const quality = type === 'jpeg' ? (f.quality ? Number(f.quality) : 70) : undefined;
     const cdp = (await fast.hook(page)).c; // the page's own session: no attach and detach per shot
-    const cap = async (clip, beyond) => Buffer.from((await cdp.send('Page.captureScreenshot', {
+    const cap = async (clip, beyond) => Buffer.from((await shotCapture(cdp, {
       format: type, quality, clip, captureBeyondViewport: beyond, fromSurface: true, optimizeForSpeed: true,
     })).data, 'base64');
     try {

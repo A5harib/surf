@@ -9,6 +9,7 @@
 // Fast path reads boxes straight from window.__surfRefs (one evaluate for all main
 // frame refs). Anything missing from that map (frame refs, a changed snapshot
 // implementation) falls back to resolveRef + boundingBox.
+import { capture } from './shot.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { snapshot, resolveRef } from './snapshot.js';
@@ -162,7 +163,7 @@ async function captureScaled(page, { scale, full, format, quality }) {
     const clip = full
       ? { x: 0, y: 0, width: cs.width, height: cs.height, scale }
       : { x: vv.pageX, y: vv.pageY, width: vv.clientWidth, height: vv.clientHeight, scale };
-    const r = await cdp.send('Page.captureScreenshot', {
+    const r = await capture(cdp, {
       format, quality: format === 'jpeg' ? quality : undefined, clip, captureBeyondViewport: !!full, fromSurface: true,
     });
     return Buffer.from(r.data, 'base64');

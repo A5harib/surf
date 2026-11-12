@@ -7,6 +7,7 @@
 // Other agents keep working meanwhile, since the browser never leaves headless.
 //
 // One HTTP server on 127.0.0.1, a random token in the URL, server-sent events out, small POSTs in. No dependency.
+import { capture } from './shot.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -70,8 +71,17 @@ export async function start({ ctx, pages, first, msg, home, auto = false }) {
   const send = (obj) => { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const r of st.clients) { try { r.write(line); } catch {} } };
   const tabsMsg = async () => { const ps = pages(); return { tabs: await Promise.all(ps.map((p) => p.title().catch(() => ''))), cur: Math.max(0, ps.indexOf(st.page)) }; };
 
+  // Stop the screencast and wait for Chrome to say so before letting the session go.
+  async function drop() {
+    const c = st.cdp;
+    if (!c) return;
+    st.cdp = null;
+    await Promise.race([c.send('Page.stopScreencast').catch(() => {}), sleep(1500)]);
+    await c.detach().catch(() => {});
+  }
+
   async function show(page) {
-    if (st.cdp) { st.cdp.send('Page.stopScreencast').catch(() => {}); st.cdp.detach().catch(() => {}); }
+    await drop();
     st.page = page;
     const c = st.cdp = await ctx.newCDPSession(page);
     const vp = await page.evaluate(() => [innerWidth, innerHeight]).catch(() => [1280, 800]);
@@ -80,7 +90,7 @@ export async function start({ ctx, pages, first, msg, home, auto = false }) {
     c.on('Page.screencastFrame', (e) => { c.send('Page.screencastFrameAck', { sessionId: e.sessionId }).catch(() => {}); if (st.cdp === c) frame(e.data); });
     await c.send('Page.startScreencast', { format: 'jpeg', quality: 80, everyNthFrame: 1 }).catch(() => {});
     // The screencast only speaks when the page paints. Start from a still so the window is never empty.
-    const shot = await c.send('Page.captureScreenshot', { format: 'jpeg', quality: 80 }).catch(() => null);
+    const shot = await capture(c, { format: 'jpeg', quality: 80 }).catch(() => null);
     if (shot && st.cdp === c && !got) frame(shot.data);
     send(await tabsMsg());
   }
@@ -143,7 +153,7 @@ export async function start({ ctx, pages, first, msg, home, auto = false }) {
     tabs: async () => send(await tabsMsg()),
     async close(reason) {
       send({ end: reason || 'Done.' });
-      if (st.cdp) { st.cdp.send('Page.stopScreencast').catch(() => {}); st.cdp.detach().catch(() => {}); st.cdp = null; }
+      await drop();
       await sleep(st.clients.size ? 1500 : 0); // let the window read the goodbye and close itself
       for (const r of st.clients) { try { r.end(); } catch {} }
       server.close(); server.closeAllConnections?.();

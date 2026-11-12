@@ -253,6 +253,19 @@ try {
     has(must(await S(['handoff', 'nobody home', '--timeout', '2'])), 'timeout after 2s');
     eq(await modeOf(), 'headless');
   });
+  await test('screenshots answer for every agent after a live handoff (the screencast leaves a back tab unpainted)', async () => {
+    // A second agent's tab is in front, so the first agent's tab is a back tab when its handoff ends.
+    const other = (argv) => new Promise((res) => execFile(process.execPath, [CLI, ...argv, '--json'], { env: { ...ENV, SURF_AGENT: 'other' }, timeout: 60000 }, (e, so) => { try { res(JSON.parse(so)); } catch { res({ ok: false, error: String(e || so).slice(0, 200) }); } }));
+    must(await S(['open', A('/volatile.html')]));
+    must(await other(['open', A('/wall.html')]));
+    has(must(await S(['handoff', 'nobody home', '--timeout', '2'])), 'timeout after 2s');
+    for (const [who, run] of [['first', S], ['other', other], ['first', S]]) {
+      const t = Date.now(), file = path.join(os.tmpdir(), `surf-after-handoff-${who}.png`);
+      must(await Promise.race([run(['screenshot', file]), sleep(10000).then(() => ({ ok: false, error: `screenshot for the ${who} agent hung` }))]));
+      if (fs.statSync(file).size < 2000) throw new Error(`screenshot for the ${who} agent is empty`);
+    }
+    must(await other(['tab', 'close']));
+  });
   await test('live handoff --gone, and other commands wait for it', async () => {
     must(await S(['open', A('/volatile.html')]));
     const h = S(['handoff', 'make it go', '--gone', '#go', '--timeout', '60']);
