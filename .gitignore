@@ -9,7 +9,7 @@ home/*
 !home/profiles/
 home/profiles/*
 !home/profiles/a5harib/
-# Of the Chrome data, keep only logins, cookies, sessions, passwords and extensions. Caches rebuild.
+# Of the Chrome data, keep only logins, cookies, sessions and passwords. Caches and extensions rebuild or reinstall.
 # Local State holds the key that decrypts cookies and passwords.
 home/profiles/a5harib/profile/*
 !home/profiles/a5harib/profile/Local State
@@ -34,15 +34,6 @@ home/profiles/a5harib/profile/Default/*
 !home/profiles/a5harib/profile/Default/Session Storage/
 !home/profiles/a5harib/profile/Default/Sessions/
 !home/profiles/a5harib/profile/Default/IndexedDB/
-!home/profiles/a5harib/profile/Default/Extension Cookies
-!home/profiles/a5harib/profile/Default/Extension Cookies-journal
-!home/profiles/a5harib/profile/Default/Extensions/
-!home/profiles/a5harib/profile/Default/Local Extension Settings/
-!home/profiles/a5harib/profile/Default/Sync Extension Settings/
-!home/profiles/a5harib/profile/Default/Managed Extension Settings/
-!home/profiles/a5harib/profile/Default/Extension State/
-!home/profiles/a5harib/profile/Default/Extension Rules/
-!home/profiles/a5harib/profile/Default/Extension Scripts/
 home/profiles/a5harib/profile/Default/Network/Network Persistent State*
 home/**/daemon.json
 home/**/daemon.lock
