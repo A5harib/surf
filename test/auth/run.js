@@ -121,6 +121,12 @@ try {
     const out = must(await S(['open', L('/recaptcha-badge-live.html')]));
     has(out, 'note: ticked the reCAPTCHA'); lacks(out, 'hint:');
   });
+  await test('a box that arrives after the page loaded is ticked on the next wait', async () => {
+    lacks(must(await S(['open', L('/recaptcha-late-live.html')])), 'note:');
+    has(must(await S('wait 3500')), 'note: ticked the reCAPTCHA');
+    if (!(await token('g-recaptcha-response') > 20)) throw new Error('no reCAPTCHA token');
+    lacks(must(await S('snap')), 'hint:');
+  });
   await test('hCaptcha box is ticked', async () => {
     const out = must(await S(['open', L('/hcaptcha-live.html')]));
     has(out, 'note: ticked the hCaptcha'); lacks(out, 'hint:');
@@ -166,8 +172,14 @@ try {
   });
   await test('a hint shows once per wall, not on every action', async () => {
     has(await openAt('/recaptcha.html'), 'hint:');
-    lacks(must(await S('snap')), 'hint:');
     lacks(must(await S(['fill', 'input[name=email]', 'a@b.co'])), 'hint:');
+    lacks(must(await S(['click', 'h1'])), 'hint:');
+  });
+  await test('snap and wait say an unpassed CAPTCHA again, in one line with the handoff command', async () => {
+    await openAt('/recaptcha.html');
+    for (const cmd of ['snap', 'wait 100']) { const out = must(await S(cmd)); has(out, 'hint: the recaptcha check is still on this page'); has(out, 'surf handoff'); }
+    await openAt('/plain.html');
+    lacks(must(await S('snap')), 'hint:');
   });
   await test('a hint follows an action that lands on a wall', async () => {
     await openAt('/plain.html');
@@ -265,6 +277,24 @@ try {
       if (fs.statSync(file).size < 2000) throw new Error(`screenshot for the ${who} agent is empty`);
     }
     must(await other(['tab', 'close']));
+  });
+  await test('live handoff starts while another agent is mid-command, and that agent keeps working during it', async () => {
+    const as = (id) => (argv) => new Promise((res) => execFile(process.execPath, [CLI, ...argv, '--json'], { env: { ...ENV, SURF_AGENT: id }, timeout: 90000 }, (e, so) => { try { res({ ...JSON.parse(so), end: Date.now() }); } catch { res({ ok: false, error: String(e || so).slice(0, 300) }); } }));
+    const me = as('applier'), busy = as('scanner');
+    must(await me(['open', A('/volatile.html')]));
+    must(await busy(['open', A('/plain.html')]));
+    const long = busy(['wait', '4000']); // the scanner is mid-command for the next four seconds
+    await sleep(500);
+    const t0 = Date.now(), h = me(['handoff', 'press Verify', '--text', 'Verified OK', '--timeout', '60']);
+    const v = await viewer();
+    if (Date.now() - t0 > 3000) throw new Error('the handoff waited for the other agent');
+    eq(must(await busy(['eval', 'return 6*7'])).trim(), '42', 'the other agent during the handoff:');
+    must(await busy(['open', A('/login.html')])); // a new tab of another agent must not freeze the view
+    await sleep(600);
+    await vclick(v, 200, 230);
+    const out = must(await h);
+    has(out, 'done: text appeared "Verified OK"');
+    must(await long); must(await busy(['tab', 'close'])); must(await me(['tab', 'close']));
   });
   await test('live handoff --gone, and other commands wait for it', async () => {
     must(await S(['open', A('/volatile.html')]));

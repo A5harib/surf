@@ -859,16 +859,18 @@ const LAST_HINT = new WeakMap(); // page -> key of the blocker last reported, so
 
 // Wall hint plus any FedCM sign-in dialog nobody has been told about (src/fedcm.js).
 // pre: a BLOCKERS result this command already took (usable's first look), which saves the round trip.
-async function hintFor(page, s, pre) {
+// remind: snap and wait pass it. A CAPTCHA that is still unpassed is then said again, in one short line: an agent
+// that threw away the reply carrying the first hint (>/dev/null, grep) must not be left looking at a silent box.
+async function hintFor(page, s, pre, remind = false) {
   const fed = s ? await fedcm.lines([page, ...s.pages()].filter((p) => p && !p.isClosed())) : [];
-  return [...fed, await wallHint(page, pre)].filter(Boolean).join('\n');
+  return [...fed, await wallHint(page, pre, remind)].filter(Boolean).join('\n');
 }
 
-async function wallHint(page, pre) {
+async function wallHint(page, pre, remind = false) {
   if (!page || page.isClosed()) return '';
   const kept = KEPT.get(page);
   if (kept) { KEPT.delete(page); if (kept.run && kept.run === liveRun.getStore()) return kept.text; }
-  let r = pre && 'b' in pre ? pre.b : await race(isoEval(page, `(${BLOCKERS})()`), 300);
+  let r = pre && 'b' in pre ? pre.b : await race(isoEval(page, `(${BLOCKERS})()`), remind ? 1500 : 300);
   for (let i = 0; i < 6 && r?.waiting && r.kind !== 'captcha' && !page.isClosed(); i++) { // widget still loading
     await sleep(250);
     const again = await race(isoEval(page, `(${BLOCKERS})()`), 300);
@@ -878,14 +880,17 @@ async function wallHint(page, pre) {
   if (r && !r.kind) r = null;
   if (r === undefined) return ''; // mid-navigation or slow: say nothing, keep what we reported before
   const key = r?.key || '';
-  if (key === (LAST_HINT.get(page) || '')) return '';
+  if (key === (LAST_HINT.get(page) || '')) {
+    if (!remind || !r || !captcha.kindOf(r)) return '';
+    return `hint: the ${r.detail} check is still on this page and not passed. Run: surf handoff "solve the captcha" (a person finishes it in a live view of this tab, nothing reloads), then press the final button yourself.`;
+  }
   LAST_HINT.set(page, key);
   if (!r) return '';
   // A box to tick (Turnstile, reCAPTCHA, hCaptcha): surf ticks it. Only a picture puzzle or a refusal reaches the person.
   const kind = captcha.kindOf(r);
   if (!kind) return HINT[r.kind](r.detail);
   const cool = captcha.cooling(page);
-  if (cool) return keep(page, `hint: ${r.detail} check, and this site refused surf's tick a few minutes ago. Do not retry in a loop: every failed try makes the block last longer. Work on something else and come back in about ${cool} min, or ask the user, then run: surf handoff "complete the check"`);
+  if (cool) return keep(page, `hint: ${r.detail} check on this page. surf's tick was refused on this site a few minutes ago, so it is not ticking again for ${cool} min. Run: surf handoff "solve the captcha" (a person finishes it in a live view of this tab, nothing reloads), or save this for later.`);
   const c = await captcha.clear(page, kind).catch((e) => ({ ok: false, tried: false, why: oneLine(e) }));
   if (c.ok) {
     LAST_HINT.set(page, '');
@@ -1123,6 +1128,7 @@ async function handoffLive(s, o) {
         passes = ok ? passes + 1 : 0;
         if (passes >= 2) { reason = `done: the ${kind} check was passed`; break; }
       }
+      await view.front?.();
       if (view.done) { reason = 'done: the person pressed Done'; break; }
       if (view.closed) { reason = 'done: window closed'; break; }
       if (Date.now() >= deadline) { reason = `timeout after ${Math.round(o.limit)}s`; break; }
@@ -1260,7 +1266,7 @@ export const commands = {
     const page = await s.page();
     await fast.quiet(page); // one evaluate; returns at once unless the DOM changed in the last 40ms
     const out = await snap.snapshot(page, { ...f, selector: sel });
-    const notes = popupLines(s), hint = await hintFor(page, s);
+    const notes = popupLines(s), hint = await hintFor(page, s, undefined, true);
     return typeof out === 'string' && (notes.length || hint) ? [...notes, out, hint].filter(Boolean).join('\n') : out;
   },
 
@@ -1580,11 +1586,16 @@ export const commands = {
   // wait 500 | wait <target> | --text "Done" | --url "**/x" | --load [state] | --gone <target> | --idle | --fn "<js expression>"
   // The tab we were waiting on may be an OAuth popup that closes: retry once on wherever the session landed.
   async wait(s, args, f) {
-    try { return await waitOnce(s, args, f); } catch (e) {
+    let out;
+    try { out = await waitOnce(s, args, f); } catch (e) {
       if (!/has been closed|Target closed|Target page/i.test(e.message)) throw e;
       await sleep(80);
-      return waitOnce(s, args, f);
+      out = await waitOnce(s, args, f);
     }
+    // A box that arrived while we waited (Indeed draws its reCAPTCHA after "Preparing review") is seen here.
+    const page = s.current && !s.current.isClosed() ? s.current : null;
+    const hint = page && typeof out === 'string' ? await hintFor(page, s, undefined, true).catch(() => '') : '';
+    return hint ? `${out}\n${hint}` : out;
   },
 
   // Playwright's goBack never resolves when Chrome restores the page from its back/forward

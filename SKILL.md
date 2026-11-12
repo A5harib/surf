@@ -57,6 +57,8 @@ Never ask for a password and never type one the user did not give you for this t
   `--text` or `--gone`, or the person presses Done. Then you press the final button yourself.
   Give the shell call a long timeout (up to 10 min) or run it in the background.
   `--window` restarts Chrome with a real window and reloads the tabs: only for passkeys or file pickers.
+  It runs while other agents are busy, and they keep working. `surf snap` and `surf wait` repeat the
+  hint while a CAPTCHA is still unpassed, so check there if an earlier reply was thrown away.
 
 ## Several agents at once
 

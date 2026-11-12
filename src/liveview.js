@@ -84,6 +84,9 @@ export async function start({ ctx, pages, first, msg, home, auto = false }) {
     await drop();
     st.page = page;
     const c = st.cdp = await ctx.newCDPSession(page);
+    // Headless Chrome paints only the front tab once anything is screencast. Another agent's tab may be in front,
+    // and then this one would send a single still and freeze.
+    await c.send('Page.bringToFront').catch(() => {});
     const vp = await page.evaluate(() => [innerWidth, innerHeight]).catch(() => [1280, 800]);
     let got = false;
     const frame = (data) => { got = true; st.last = { f: data, w: vp[0], h: vp[1] }; send(st.last); };
@@ -147,6 +150,8 @@ export async function start({ ctx, pages, first, msg, home, auto = false }) {
 
   return {
     url, state: st, show,
+    // Another agent opening a tab takes the front, and a back tab stops painting. Cheap, so the handoff loop calls it every turn.
+    front: () => st.cdp?.send('Page.bringToFront').catch(() => {}),
     // The window was open and has been gone for a moment (a reload reconnects within that moment).
     get closed() { return st.closed || (st.seen && !st.clients.size && st.lastGone && Date.now() - st.lastGone > 1500); },
     get done() { return st.done; },

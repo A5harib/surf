@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Review</title><h1>Preparing review</h1>
+<!-- The box arrives two seconds after the page, as on Indeed's review step. Nothing on the page hints at it before. -->
+<form><div id="slot"></div><button>Submit</button></form>
+<script>
+setTimeout(() => {
+  document.querySelector('h1').textContent = 'Review your application';
+  document.getElementById('slot').innerHTML = '<div class="g-recaptcha" data-sitekey="6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"></div>';
+  const s = document.createElement('script'); s.src = 'https://www.google.com/recaptcha/api.js'; document.head.append(s);
+}, 2000);
+</script>

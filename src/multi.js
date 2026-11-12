@@ -1,7 +1,8 @@
 // Several agents on one profile. Each agent id (--agent / SURF_AGENT) gets its own tabs and its own
 // current tab, so two agents never switch each other's page. Requests from one agent run in order;
 // different agents run side by side on separate pages. Commands that change the browser for everyone
-// (show, hide, handoff, stop, fast) run alone and are refused while another agent is mid-command.
+// (show, hide, handoff --window, stop, fast) run alone and are refused while another agent is mid-command.
+// A plain handoff is live (src/liveview.js): it touches only the agent's own tab and runs like any command.
 // Callers with no id share one lane, exactly the old one-at-a-time behaviour.
 
 export const AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
@@ -129,7 +130,11 @@ export class Agents {
   schedule(id, cmds, fn) {
     if (!this.lanes.has(id)) this.lanes.set(id, { tail: Promise.resolve(), running: 0, cmd: '' });
     const lane = this.lanes.get(id);
-    const glob = cmds.find((c) => GLOBAL.has(c.cmd) || String(c.cmd).startsWith('_'));
+    // A live handoff (the default while headless) only shows one of this agent's own tabs to a person: nothing
+    // restarts, so the other agents keep working and it never has to wait for a gap between their commands.
+    // Only the old window handoff, which restarts Chrome, is global.
+    const liveHandoff = (c) => c.cmd === 'handoff' && !c.flags?.window && process.env.SURF_HANDOFF !== 'window' && !this.s.headed;
+    const glob = cmds.find((c) => (GLOBAL.has(c.cmd) && !liveHandoff(c)) || String(c.cmd).startsWith('_'));
     const job = lane.tail.then(async () => {
       if (id) this.#agent(id).used = Date.now();
       if (glob) {
