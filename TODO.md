@@ -1,17 +1,16 @@
 # To do
 
-## CAPTCHA: what is left for the person
+## CAPTCHA: what is left
 
-Done on 2026-11-12: the wall check no longer trips Cloudflare (`src/iso.js`), surf ticks Turnstile, reCAPTCHA
-and hCaptcha boxes itself (`src/captcha.js`), and every iframe and worker gets the full client hints (`src/hints.js`). See `docs/research/captcha-fix.md`.
+Done on 2026-11-12, see `docs/research/captcha-fix.md`: the wall check no longer trips Cloudflare, surf ticks
+boxes itself, input is careful on scored pages, and `surf handoff` shows the live tab with no reload.
 
-Still open, for the cases a tick cannot pass (picture puzzles, a site that refuses the tick):
+Still open:
 
-1. Open only that tab in a visible window with a desktop notification, instead of asking the agent to run `surf handoff`.
-2. Detect the solve (token field filled, challenge frame gone, page moved on), close the window and return to headless without the person closing anything.
-3. With `SURF_AGENT`, only the agent that hit the wall waits.
+1. A desktop notification when the handoff window opens.
+2. The live view cannot show native UI: passkey prompts, the password manager, file pickers, select popups drawn by the OS. `--window` covers those with a reload.
+3. With `SURF_AGENT`, only the agent that hit the wall should wait. Today every command waits.
 4. No solving services.
-5. Handoff without a reload. Today it restarts Chrome with a window, and a page that keeps its state in the tab (Indeed's apply form) comes back blank. Show the same headless tab instead, for example a local viewer page fed by Page.startScreencast that forwards clicks and keys.
 
 ## Other open items
 

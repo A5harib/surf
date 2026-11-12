@@ -46,7 +46,7 @@ BROWSER
   surf back | forward | reload | url | title
   surf tabs | tab <n> | tab new [url] | tab close [n]      tabs count from 1
   surf show / hide                 visible window to sign in / back to headless
-  surf handoff [message] [--url glob] [--text s] [--gone target] [--timeout s]
+  surf handoff [message] [--url glob] [--text s] [--gone target] [--timeout s] [--window]
                                    a person does one step in a visible window, you wait
   surf status | stop
   surf tabs --all                  every tab with the agent that owns it
@@ -59,13 +59,14 @@ SIGN-IN WALLS AND HANDOFF
   a loop: wait, slow down (60 to 90s between form submits on one site), then open the page again.
   SURF_CAPTCHA=off leaves every box alone.
   Picture puzzle, 2FA code, email link, passkey: ask the user, then run
-    surf handoff "solve the captcha and press Sign up" --url "**/welcome"
-  It reopens your tabs in a visible window with a banner, waits, then goes back to headless.
-  It is done when --url matches, --text appears, --gone disappears, the person closes the
-  window, or --timeout seconds pass (default 600). It prints which one: done: url matched -> ...
-  Tabs, typed form values, scroll and session cookies come back with you. The page reloads, so
-  ask the person to press the final button too, and pass --url or --text for the success page.
-  Google refuses sign-in while surf is attached, so for Google accounts use surf show instead.
+    surf handoff "solve the puzzle"
+  A small window opens showing your tab live. The person clicks and types in it; it is the same
+  headless tab, so nothing restarts and nothing reloads (a half-filled form stays as it is).
+  It ends when the CAPTCHA that was on the page is passed, or --url matches, --text appears,
+  --gone disappears, the person presses Done or closes the window, or --timeout seconds pass
+  (default 600). It prints which one, then you carry on in the same tab: press the final button yourself.
+  --window is the old way: Chrome restarts with a real window and the tabs reload. Use it only for
+  passkeys, the password manager or a file picker. Google sign-in needs surf show instead.
   Other commands wait until the handoff ends. Give your shell a long timeout or run it in the background.
   After open and after actions surf adds one hint line when it sees a wall:
     hint: CAPTCHA detected (recaptcha: only when ticking the box was not enough) | bot check detected | login page | sign-up form

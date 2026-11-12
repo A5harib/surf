@@ -51,9 +51,12 @@ Never ask for a password and never type one the user did not give you for this t
   submits and confirm each one landed before the next. Ten submits in ten minutes is what gets an
   account a CAPTCHA on every page.
 - Picture puzzle, verification code, email link (surf prints a `hint:` line when it sees one):
-  run `surf handoff "what the person should do" --url "**/next-page"`.
-  It shows the page to the person, waits until they finish, then hands it back to you.
+  run `surf handoff "what the person should do"`. A small window shows your tab live and the person
+  works in it. It is the same headless tab: nothing restarts or reloads, so a half-filled form survives.
+  With a CAPTCHA on the page it ends by itself once the CAPTCHA is passed; otherwise pass `--url`,
+  `--text` or `--gone`, or the person presses Done. Then you press the final button yourself.
   Give the shell call a long timeout (up to 10 min) or run it in the background.
+  `--window` restarts Chrome with a real window and reloads the tabs: only for passkeys or file pickers.
 
 ## Several agents at once
 

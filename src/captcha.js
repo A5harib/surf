@@ -33,7 +33,7 @@ const NAME = { turnstile: 'Cloudflare "Verify you are human"', recaptcha: 'reCAP
 // Runs in an isolated world: asking the page's own world for this field fails a Cloudflare challenge (src/iso.js).
 const TOKEN = (kind) => {
   const sel = { turnstile: '[name="cf-turnstile-response"]', recaptcha: '[name="g-recaptcha-response"]', hcaptcha: '[name="h-captcha-response"]' }[kind];
-  const tok = [...document.querySelectorAll(sel)].some((e) => (e.value || '').length > 20);
+  const tok = [...document.querySelectorAll(sel)].some((e) => (e.value || '').length > 20 && !e.closest('.grecaptcha-badge')); // the badge widget's token is not the box's
   return { tok, title: document.title || '', wall: /^(just a moment|attention required|checking your browser|one more step)/i.test(document.title || '') };
 };
 
@@ -176,4 +176,12 @@ export async function clear(page, kind, { cap = 30000, wall = false } = {}) {
     await sleep(400);
   }
   return fail(clicks ? 'the check did not pass' : 'no box to tick', clicks > 0);
+}
+
+// Has the person (or surf) passed the check on this page? Used by the live handoff to end by itself.
+export async function passed(page, kind) {
+  const s = await race(isoEval(page, `(${TOKEN})(${JSON.stringify(kind)})`), 800);
+  if (s?.tok) return true;
+  for (const f of frames(page, FRAME[kind])) if (await ticked(f, kind)) return true;
+  return false;
 }

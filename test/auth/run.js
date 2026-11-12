@@ -117,6 +117,10 @@ try {
     has(out, 'note: ticked the reCAPTCHA'); lacks(out, 'hint:');
     if (!(await token('g-recaptcha-response') > 20)) throw new Error('no reCAPTCHA token');
   });
+  await test('a box on a form page is ticked even when an invisible badge widget already holds a token', async () => {
+    const out = must(await S(['open', L('/recaptcha-badge-live.html')]));
+    has(out, 'note: ticked the reCAPTCHA'); lacks(out, 'hint:');
+  });
   await test('hCaptcha box is ticked', async () => {
     const out = must(await S(['open', L('/hcaptcha-live.html')]));
     has(out, 'note: ticked the hCaptcha'); lacks(out, 'hint:');
@@ -200,6 +204,70 @@ try {
     lacks(must(await S(['wait', '300'])), 'popup closed');
   });
 
+  // ---- live handoff: the person works in the same headless tab, nothing reloads ----
+  // The person here is plain HTTP against the viewer, the same calls its page makes.
+  const viewer = async () => { for (let i = 0; i < 60; i++) { try { return JSON.parse(fs.readFileSync(path.join(HOME, 'viewer.json'), 'utf8')); } catch { await sleep(200); } } throw new Error('no viewer.json'); };
+  const vpost = (v, p, body) => fetch(v.url.replace('/?t=', `${p}?t=`), { method: 'POST', body: JSON.stringify(body || {}) });
+  const firstFrame = async (v) => {
+    const r = await fetch(v.url.replace('/?t=', '/events?t='));
+    const rd = r.body.getReader(); let buf = '';
+    for (let t = Date.now(); Date.now() - t < 8000;) {
+      const { value, done } = await rd.read(); if (done) break;
+      buf += Buffer.from(value).toString();
+      const m = buf.match(/data: (\{"f":"[^\n]+)\n/);
+      if (m) { rd.cancel().catch(() => {}); return JSON.parse(m[1]); }
+    }
+    throw new Error('the viewer sent no frame');
+  };
+  const vclick = async (v, x, y) => { for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await vpost(v, '/input', { k: 'mouse', type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }); };
+  const pidOf = async () => (must(await S('status')).match(/chrome pid: (\d+)/) || [])[1];
+  await test('live handoff: a page that loses its state on reload keeps it, the person clicks and types through the view', async () => {
+    must(await S(['open', A('/volatile.html')]));
+    const draft = must(await S(['eval', 'return window.draft'])), pid = await pidOf();
+    const h = S(['handoff', 'press Verify', '--text', 'Verified OK', '--timeout', '60']);
+    const v = await viewer();
+    has(await (await fetch(v.url)).text(), 'surf needs you: press Verify');
+    eq((await fetch(v.url.replace(/t=\w+/, 't=wrong'))).status, 403);
+    const fr = await firstFrame(v);
+    if (!fr.f.startsWith('/9j/') || fr.w !== 1280) throw new Error(`bad first frame: ${fr.f.slice(0, 10)} ${fr.w}`);
+    await vclick(v, 250, 120); // the input
+    for (const ch of 'hi') { await vpost(v, '/input', { k: 'key', type: 'keyDown', key: ch, code: 'Key' + ch.toUpperCase(), vk: ch.toUpperCase().charCodeAt(0), text: ch }); await vpost(v, '/input', { k: 'key', type: 'keyUp', key: ch, code: 'Key' + ch.toUpperCase(), vk: ch.toUpperCase().charCodeAt(0) }); }
+    await vpost(v, '/input', { k: 'text', text: ' there' }); // a paste
+    await vclick(v, 200, 230); // Verify
+    const out = must(await h);
+    has(out, 'done: text appeared "Verified OK"'); has(out, 'nothing was reloaded');
+    eq(must(await S(['eval', 'return window.draft'])), draft, 'the tab was reloaded:');
+    has(must(await S('text')), 'Verified OK for hi there');
+    eq(must(await S(['eval', 'return window.trusted.join()'])).replace(/"/g, ''), 'true');
+    eq(await pidOf(), pid, 'Chrome was restarted:'); eq(await modeOf(), 'headless');
+    if (fs.existsSync(path.join(HOME, 'viewer.json'))) throw new Error('viewer.json left behind');
+  });
+  await test('live handoff: Done button, then closing the window, then timeout', async () => {
+    must(await S(['open', A('/volatile.html')]));
+    let h = S(['handoff', 'look around', '--timeout', '60']);
+    await vpost(await viewer(), '/done');
+    has(must(await h), 'done: the person pressed Done');
+    h = S(['handoff', 'look around', '--timeout', '60']);
+    await sleep(600); await vpost(await viewer(), '/closed');
+    has(must(await h), 'done: window closed');
+    has(must(await S(['handoff', 'nobody home', '--timeout', '2'])), 'timeout after 2s');
+    eq(await modeOf(), 'headless');
+  });
+  await test('live handoff --gone, and other commands wait for it', async () => {
+    must(await S(['open', A('/volatile.html')]));
+    const h = S(['handoff', 'make it go', '--gone', '#go', '--timeout', '60']);
+    const v = await viewer();
+    let urlRes; const w = (async () => { await sleep(1200); urlRes = await S('url'); })();
+    await sleep(2000);
+    await vpost(v, '/input', { k: 'text', text: 'x' }); // harmless input, proves the view still takes it
+    const cdp = await chromium.connectOverCDP(`http://127.0.0.1:${chromePort()}`); // the page removes its own button
+    await cdp.contexts()[0].pages().find((p) => p.url().includes('volatile')).evaluate(() => document.getElementById('go').remove());
+    await cdp.close();
+    const hr = await h; await w;
+    has(must(hr), 'done: #go disappeared');
+    if (urlRes.end < hr.end - 150) throw new Error('url answered before the handoff ended');
+  });
+
   // ---- handoff -------------------------------------------------------------
   const prepWall = async () => {
     must(await S(['open', A('/wall.html')]));
@@ -209,7 +277,7 @@ try {
     await prepWall();
     eq(await modeOf(), 'headless');
     const t0 = Date.now();
-    const h = S(['handoff', 'solve the captcha', '--url', '**/done', '--timeout', '90']);
+    const h = S(['handoff', '--window', 'solve the captcha', '--url', '**/done', '--timeout', '90']);
     const seen = await atBanner('/wall.html', async ({ page, text }) => {
       const v = await page.evaluate(() => ({ name: document.getElementById('name').value, plan: document.getElementById('plan').value, agree: document.getElementById('agree').checked }));
       await page.evaluate(() => { document.cookie = 'byperson=1; path=/'; });
@@ -228,7 +296,7 @@ try {
   });
   await test('handoff: person closes the window, tabs, form values and session cookies come back', async () => {
     await prepWall();
-    const h = S(['handoff', 'type the code', '--timeout', '90']);
+    const h = S(['handoff', '--window', 'type the code', '--timeout', '90']);
     await atBanner('/wall.html', async ({ page, b }) => {
       await page.fill('#name', 'Ana Two');
       await page.evaluate(() => { document.getElementById('tok').value = 'captcha-token'; document.cookie = 'byperson2=1; path=/'; });
@@ -245,7 +313,7 @@ try {
   });
   await test('handoff --text, and other clients wait instead of failing', async () => {
     await prepWall();
-    const h = S(['handoff', 'read the page', '--text', 'Verified OK', '--timeout', '90']);
+    const h = S(['handoff', '--window', 'read the page', '--text', 'Verified OK', '--timeout', '90']);
     let urlRes;
     const w = (async () => { await sleep(2500); urlRes = await S('url'); })(); // arrives mid-handoff
     await atBanner('/wall.html', async ({ page }) => {
@@ -259,7 +327,7 @@ try {
   });
   await test('handoff --gone selector', async () => {
     await prepWall();
-    const h = S(['handoff', 'dismiss the widget', '--gone', '#widget', '--timeout', '90']);
+    const h = S(['handoff', '--window', 'dismiss the widget', '--gone', '#widget', '--timeout', '90']);
     await atBanner('/wall.html', async ({ page }) => {
       await sleep(1000);
       await page.evaluate(() => document.getElementById('widget').remove());
@@ -272,7 +340,7 @@ try {
     const snap = must(await S('snap'));
     const m = /@(e\d+)\b[^\n]*Continue/.exec(snap);
     if (!m) throw new Error(`no ref for the Continue button in\n${snap}`);
-    const h = S(['handoff', 'press the button', '--gone', '@' + m[1], '--timeout', '90']);
+    const h = S(['handoff', '--window', 'press the button', '--gone', '@' + m[1], '--timeout', '90']);
     await atBanner('/wall.html', async ({ page }) => {
       await sleep(800);
       await page.evaluate(() => document.querySelector('button[type=submit]').remove());
@@ -281,7 +349,7 @@ try {
   });
   await test('handoff timeout reports and returns to headless', async () => {
     await prepWall();
-    const out = must(await S(['handoff', 'nobody home', '--timeout', '3']));
+    const out = must(await S(['handoff', '--window', 'nobody home', '--timeout', '3']));
     has(out, 'timeout after 3s'); has(out, 'back to headless');
     eq(await modeOf(), 'headless');
     eq(await ev('document.getElementById("name").value'), 'Ana');

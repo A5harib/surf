@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Volatile</title>
+<!-- Everything here lives in the tab's memory, like Indeed's apply form: a reload starts over. -->
+<style>body{margin:0;font:16px sans-serif} #name{position:absolute;left:100px;top:100px;width:300px;height:40px;font-size:18px}
+#go{position:absolute;left:100px;top:200px;width:200px;height:60px} #out{position:absolute;left:100px;top:300px}</style>
+<input id="name"><button id="go" type="button">Verify</button><div id="out"></div>
+<script>
+window.draft = 'draft-' + Math.random().toString(36).slice(2);
+window.trusted = [];
+document.getElementById('go').addEventListener('click', (e) => { window.trusted.push(e.isTrusted); document.getElementById('out').textContent = 'Verified OK for ' + document.getElementById('name').value; });
+</script>

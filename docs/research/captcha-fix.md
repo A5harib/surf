@@ -59,5 +59,19 @@ path. `test/auth` records the events on a fixture page and checks both.
 Not proven: that this keeps Indeed from showing the box. It can only be measured by applying, and Indeed also counts
 submits per account. Yesterday the box came after 14 submits, today after 4.
 
-Known gap: `surf handoff` restarts Chrome with a window, which reloads the tab. Indeed's apply form keeps its draft
-in the tab, so the person gets a blank page. A puzzle on Indeed cannot be handed over today; save the job instead.
+## Later the same day: the box surf did not see, and a handoff that keeps the form
+
+Live test at 22:04 on commit 59c676f: the review page showed the box, surf neither ticked it nor hinted, and a
+click on it by hand opened a picture puzzle. Careful input did not stop the escalation once Indeed had started it.
+
+Why surf was silent: Indeed's page has two reCAPTCHA widgets. The invisible badge one already holds a 2489
+character token in its own `g-recaptcha-response` field, and surf read any filled field as "this box is solved".
+Fields inside `.grecaptcha-badge` no longer count.
+
+The handoff: `src/liveview.js` streams the tab with `Page.startScreencast` to a local page and sends the person's
+mouse and keys back as input events. Chrome is not restarted and the tab is not reloaded. Tested with
+`test/auth/fixtures/volatile.html`, a page whose state lives only in memory: the draft id is the same after the
+handoff, and the Chrome pid too. With a CAPTCHA on the page the handoff ends by itself when it is passed.
+`--window` keeps the old restart for passkeys and file pickers.
+
+Not done from here: a person solving a real picture puzzle on Indeed through the view.

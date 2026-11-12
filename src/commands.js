@@ -11,6 +11,7 @@ import * as fast from './fastact.js';
 import * as sites from './sites.js';
 import * as fedcm from './fedcm.js';
 import * as captcha from './captcha.js';
+import * as liveview from './liveview.js';
 import { isoEval } from './iso.js';
 import { driver } from './browser.js';
 import { SHOTS, HOME, PROFILE } from './paths.js';
@@ -802,7 +803,9 @@ const BLOCKERS = () => {
   const kindOf = (s) => (KIND.find(([re]) => re.test(s)) || [])[1];
   // A widget that already holds its answer (ticked by surf or by a person) is not a wall any more.
   const TOKEN = { recaptcha: '[name="g-recaptcha-response"]', hcaptcha: '[name="h-captcha-response"]', turnstile: '[name="cf-turnstile-response"]' };
-  const solved = (k) => !!TOKEN[k] && [...document.querySelectorAll(TOKEN[k])].some((e) => (e.value || '').length > 20);
+  // The invisible badge widget keeps a token of its own on pages that also show a box (Indeed's review page):
+  // that one says nothing about the box.
+  const solved = (k) => !!TOKEN[k] && [...document.querySelectorAll(TOKEN[k])].some((e) => (e.value || '').length > 20 && !e.closest('.grecaptcha-badge'));
   for (const fr of document.querySelectorAll('iframe')) {
     const src = fr.getAttribute('src') || '';
     const k = kindOf(src) || kindOf(fr.title || '') || (fr.hasAttribute('data-hcaptcha-widget-id') ? 'hcaptcha' : '');
@@ -1079,6 +1082,60 @@ function popupLines(s) {
 }
 
 // handoff [message] [--url glob] [--text str] [--gone target] [--timeout seconds]
+// The live handoff: src/liveview.js shows the current tab, this loop watches for the end.
+// With no --url, --text or --gone, a CAPTCHA that was on the page when the handoff began ends it by being passed.
+async function handoffLive(s, o) {
+  const page = await s.page();
+  const explicit = !!(o.urlOk || o.textLow || o.goneSel);
+  let kind = null;
+  if (!explicit) {
+    const b = await race(isoEval(page, `(${BLOCKERS})()`), 800);
+    kind = b?.kind === 'captcha' && ['recaptcha', 'hcaptcha', 'turnstile'].includes(b.detail) ? b.detail : b?.kind === 'bot' && b.detail === 'cloudflare' ? 'turnstile' : null;
+  }
+  const auto = explicit || !!kind;
+  const note = auto ? ' This window closes by itself when you are done.' : ' Press Done when you are finished.';
+  const view = await liveview.start({ ctx: s.context, pages: () => s.pages(), first: page, msg: o.msg + '.' + note, home: HOME, auto });
+  const deadline = Date.now() + o.limit * 1000;
+  let reason = null, seenGone = false, nTabs = s.pages().length, passes = 0;
+  try {
+    for (;;) {
+      if (!s.alive() || !s.context) { reason = 'browser closed'; break; }
+      const pages = s.pages();
+      if (pages.length !== nTabs) { // a popup (OAuth, a new tab): show it, and come back when it closes
+        const nTabs0 = nTabs;
+        nTabs = pages.length;
+        const want = pages.length > nTabs0 || !pages.includes(view.state.page) ? pages.at(-1) : null;
+        if (want && want !== view.state.page) await view.show(want).catch(() => {});
+        else await view.tabs().catch(() => {});
+      }
+      const hitUrl = o.urlOk && pages.find((p) => o.urlOk(p.url()));
+      if (hitUrl) { reason = `done: url matched -> ${hitUrl.url()}`; break; }
+      if (o.textLow && (await Promise.all(pages.map((p) => race(isoEval(p, `!!document.body && document.body.innerText.toLowerCase().includes(${JSON.stringify(o.textLow)})`), 800)))).some(Boolean)) { reason = `done: text appeared "${o.wantText}"`; break; }
+      if (o.goneSel) {
+        const here = (await Promise.all(pages.map((p) => race(p.locator(o.goneSel).first().isVisible(), 800)))).some(Boolean);
+        if (here) seenGone = true;
+        else if (seenGone) { reason = `done: ${o.wantGone} disappeared`; break; }
+      }
+      if (kind && !page.isClosed()) {
+        // Passed: the widget holds its answer, or the wall is gone (a Cloudflare page moves on). Two looks, so a reload in between does not count.
+        const ok = await captcha.passed(page, kind) || (await race(isoEval(page, `(${BLOCKERS})()`), 800)) === null;
+        passes = ok ? passes + 1 : 0;
+        if (passes >= 2) { reason = `done: the ${kind} check was passed`; break; }
+      }
+      if (view.done) { reason = 'done: the person pressed Done'; break; }
+      if (view.closed) { reason = 'done: window closed'; break; }
+      if (Date.now() >= deadline) { reason = `timeout after ${Math.round(o.limit)}s`; break; }
+      await sleep(250);
+    }
+  } finally {
+    await view.close(/^done/.test(reason || '') ? 'Thanks, surf has it from here.' : 'This step has ended.').catch(() => {});
+  }
+  LAST_HINT.set(page, '');
+  const cur = s.current && !s.current.isClosed() ? s.current : s.pages().at(-1);
+  return `${reason}
+same tab, nothing was reloaded: tab ${tabNo(s, cur)} of ${s.pages().length} -> ${cur.url()}`;
+}
+
 async function handoffRun(s, args, f) {
   const val = (v) => (typeof v === 'string' && v ? v : null);
   const wantUrl = val(f.url), wantText = val(f.text), wantGone = val(f.gone);
@@ -1098,6 +1155,10 @@ async function handoffRun(s, args, f) {
   }
 
   const wasHeaded = s.headed;
+  // Headless: the person works in the same tab through a live view, nothing restarts or reloads.
+  // --window (or SURF_HANDOFF=window) is the old way, a real Chrome window: needed for passkeys, the password
+  // manager and file pickers, which a view of the tab cannot show.
+  if (!wasHeaded && !f.window && process.env.SURF_HANDOFF !== 'window') return handoffLive(s, { msg: args.join(' ') || 'finish this step', urlOk, wantUrl, textLow, wantText, goneSel, wantGone, limit });
   const google = s.pages().some((p) => p.url().startsWith('https://accounts.google.com/'));
   let st = await capture(s);
   if (!wasHeaded) await swapMode(s, true, st);
