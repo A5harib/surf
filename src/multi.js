@@ -14,7 +14,7 @@ const PREV = new WeakMap();  // new page -> what the no-id caller's current tab 
 const who = (id) => (id ? `agent "${id}"` : 'a caller without an agent id');
 
 export class Agents {
-  constructor(session, { idleMs = 15 * 60000 } = {}) {
+  constructor(session, { idleMs = 5 * 60000 } = {}) {
     this.s = session;
     this.idleMs = idleMs;
     this.agents = new Map(); // id -> { id, cur, used, view }
@@ -128,6 +128,11 @@ export class Agents {
   // Runs fn(s) for this request in the agent's lane. fn gets the session to hand to commands.
   // Returns fn's result, or { refused } when a global command cannot run (or cannot be waited for).
   schedule(id, cmds, fn) {
+    // status is read-only metadata: answer immediately even while handoff or another command is running on this lane.
+    if (cmds.length === 1 && cmds[0].cmd === 'status') {
+      const existing = id ? this.agents.get(id) : null;
+      return Promise.resolve().then(() => fn(existing ? existing.view : this.s));
+    }
     if (!this.lanes.has(id)) this.lanes.set(id, { tail: Promise.resolve(), running: 0, cmd: '' });
     const lane = this.lanes.get(id);
     // A live handoff (the default while headless) only shows one of this agent's own tabs to a person: nothing
@@ -158,7 +163,7 @@ export class Agents {
         return await this.#asGlobal(a, () => fn(this.s));
       } finally {
         lane.running--;
-        if (id) this.#agent(id).used = Date.now();
+        if (id && this.agents.has(id)) this.agents.get(id).used = Date.now();
         if (g) { this.global = null; g.end(); }
       }
     });
@@ -194,6 +199,41 @@ export class Agents {
       if (OWNER.has(s.current) && baseCur && !baseCur.isClosed()) s.current = baseCur;
       else if (OWNER.has(s.current)) s.current = now.filter((p) => !OWNER.has(p)).pop() || s.current;
     }
+  }
+
+  // Any agent lane currently mid-command (excluding optional caller id).
+  busy(exceptId = null) {
+    for (const [k, l] of this.lanes) if (k !== exceptId && l.running > 0) return true;
+    return false;
+  }
+
+  // Other agent ids that still have tracked state/tabs or a running command.
+  others(exceptId = '') {
+    const out = new Set();
+    for (const k of this.agents.keys()) if (k && k !== exceptId) out.add(k);
+    for (const [k, l] of this.lanes) if (k !== exceptId && l.running > 0) out.add(k || 'no-agent');
+    return [...out];
+  }
+
+  // Close all tabs belonging to `id` (or unnamed tabs when headless) and drop `id` from active agents.
+  // Never closes unnamed tabs in a visible window (those belong to the user). Returns { closed, others }.
+  async finish(id = '') {
+    const all = this.s.pages();
+    let closed = 0;
+    if (id) {
+      this.agents.delete(id);
+      const mine = all.filter((p) => OWNER.get(p) === id);
+      const keep = mine.length && mine.length === all.length ? mine.pop() : null;
+      if (keep) { OWNER.delete(keep); await keep.goto('about:blank').catch(() => {}); closed++; }
+      for (const p of mine) { await p.close({ runBeforeUnload: false }).catch(() => {}); closed++; }
+    } else if (!this.s.personActive() && !this.s.headed) {
+      const mine = all.filter((p) => !OWNER.has(p));
+      const keep = mine.length && mine.length === all.length ? mine.pop() : null;
+      if (keep) { await keep.goto('about:blank').catch(() => {}); closed++; }
+      for (const p of mine) { await p.close({ runBeforeUnload: false }).catch(() => {}); closed++; }
+    }
+    const others = this.others(id);
+    return { closed, others };
   }
 
   // Close the tabs of agents idle longer than idleMs. Chrome keeps at least one tab.

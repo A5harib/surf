@@ -47,10 +47,12 @@ const token = crypto.randomBytes(16).toString('hex');
 const tokenBuf = Buffer.from(token);
 const session = new Session();
 const started = Date.now();
-const idleMs = (Number(process.env.SURF_IDLE_MINUTES) || 0) * 60000;
+const idleMin = process.env.SURF_IDLE_MINUTES !== undefined ? Number(process.env.SURF_IDLE_MINUTES) : 10;
+const idleMs = idleMin > 0 ? idleMin * 60000 : 0;
+const agentIdleMin = process.env.SURF_AGENT_IDLE_MINUTES !== undefined ? Number(process.env.SURF_AGENT_IDLE_MINUTES) : 5;
 const debug = !!process.env.SURF_DEBUG;
 // Each agent id gets its own tabs and lane; requests with no id share one lane, the old single queue.
-const agents = new Agents(session, { idleMs: (Number(process.env.SURF_AGENT_IDLE_MINUTES) || 15) * 60000 });
+const agents = new Agents(session, { idleMs: (agentIdleMin > 0 ? agentIdleMin : 5) * 60000 });
 let lastActive = Date.now();
 let inflight = 0;
 let port = 0;
@@ -82,7 +84,7 @@ process.on('unhandledRejection', (e) => console.log(stamp(), 'unhandled', e?.sta
 // ---- running commands -------------------------------------------------------
 
 // While a person has plain Chrome open nothing can drive it, so agent commands fail fast instead of fighting for the profile.
-const PERSON_OK = new Set(['status', 'show', 'headed', 'hide', 'headless', 'stop']);
+const PERSON_OK = new Set(['status', 'show', 'headed', 'hide', 'headless', 'stop', 'done']);
 // Test seam (SURF_TEST_HOOKS=1): lets test/lifecycle reach session methods that no command exposes directly.
 const hooks = process.env.SURF_TEST_HOOKS ? {
   _person: (a) => session.openForPerson(a).then(() => 'person'),
@@ -99,6 +101,22 @@ async function execAll(cmds, s = session) {
     try {
       if (c.cmd === 'status' && session.launching) await session.launching.catch(() => {}); // let a startup adoption finish so status tells the truth
       if (!PERSON_OK.has(c.cmd) && !hooks[c.cmd] && session.personActive()) throw new Error(PERSON_MSG);
+      if (c.cmd === 'done') {
+        const { closed, others } = await agents.finish(s.agent || '');
+        const keepReason = c.flags?.keep ? '--keep'
+          : session.personActive() || session.headed ? 'visible window'
+          : session.handoff ? 'handoff active'
+          : others.length ? `active agents: ${others.join(', ')}`
+          : inflight > 1 ? 'another command in flight'
+          : null;
+        if (!keepReason) {
+          stopping = true;
+          results.push({ ok: true, out: `${closed ? `closed ${closed} tab${closed === 1 ? '' : 's'}, ` : ''}no other agents active: stopped headless browser`, ms: Date.now() - t0 });
+          break;
+        }
+        results.push({ ok: true, out: `closed ${closed} tab${closed === 1 ? '' : 's'} (browser kept open: ${keepReason})`, ms: Date.now() - t0 });
+        continue;
+      }
       if (s.agent && c.cmd !== 'status' && c.cmd !== 'dialog') await s.page(); // an agent's first command opens its own tab
       let out;
       if (hooks[c.cmd]) out = await hooks[c.cmd](c.args || []);
@@ -188,7 +206,7 @@ setInterval(() => {
   const st = readJSON(STATE);
   if (down) return; // tearing down: do not resurrect daemon.json
   if (port && (!st || st.pid !== process.pid)) { try { writeState(); } catch {} }
-  if (idleMs && !inflight && !session.headed && !session.person && Date.now() - lastActive >= idleMs) {
+  if (idleMs && !inflight && !session.headed && !session.person && !session.handoff && !agents.busy() && Date.now() - lastActive >= idleMs) {
     console.log(stamp(), `idle for ${Math.round(idleMs / 60000)} min, shutting down`);
     shutdown();
   }

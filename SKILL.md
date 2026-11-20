@@ -7,7 +7,8 @@ description: Use surf for any task that needs a web browser. Logged-in sites, fi
 # surf: a persistent, logged-in Chrome
 
 Use `surf` in the shell whenever a task needs a real browser. Chrome stays warm between
-calls and keeps the user's logins. The first command starts it; never start or stop it yourself.
+calls and keeps the user's logins. The first command starts it; run `surf done` when your task
+is finished so your tabs close and unused headless Chrome shuts down cleanly.
 
 ## Loop
 
@@ -66,6 +67,16 @@ Set `SURF_AGENT` to a unique name (or pass `--agent <name>`), e.g. `SURF_AGENT=r
 Each name gets its own tabs, so parallel agents can share one logged-in profile without switching
 each other's page. Without a name, all callers share one current tab: run one command at a time.
 
+## Clean up when done
+
+When your browsing task is finished, run `surf done` (with the same `--profile` and `--agent` / `SURF_AGENT`):
+
+- Always closes only your own tabs.
+- Shuts down headless Chrome and the daemon automatically **only if** no other agent is active, no command is in flight, no handoff is active, and no visible window is open.
+- Never closes a visible window the user has open (`surf show` / headed) — pass `--keep` if you want to close your tabs while leaving headless Chrome warm for a follow-up step.
+- Safety net if an agent forgets: idle agent tabs auto-close after **5 minutes** (`SURF_AGENT_IDLE_MINUTES`) and idle headless Chrome shuts down after **10 minutes** (`SURF_IDLE_MINUTES`, `0` disables).
+- Do not call `surf stop` unless the user explicitly asks; `surf done` is safe with concurrent agents and user windows.
+
 ## Profiles
 
 Each profile is a separate Chrome with its own logins. `surf profile` lists them.
@@ -108,7 +119,7 @@ the user's OK and Extensions sync off for that profile, or the switch-off reache
     surf eval <js>   surf console   surf network   surf cookies
     surf fedcm [n|dismiss]   answer a "fedcm:" sign-in account chooser (Google One Tap)
     surf back | forward | reload | url | tabs | tab <n> | tab new [url] | tab close [n]
-    surf show | hide | handoff [msg] | status      surf profile [list|new|use]
+    surf show | hide | handoff [msg] | status | done [--keep]      surf profile [list|new|use]
     surf batch "cmd ;; cmd"
 
 Target is a ref (`@e3`) or a selector: `"#id"`, `"text=Sign in"`, `'role=button[name="Sign in"]'`.

@@ -242,11 +242,29 @@ try {
     eq(await ev('document.getElementById("keyout").textContent'), 'Enter');
   });
 
-  await test('upload sets files', async () => {
+  await test('upload sets files (direct, chooser, and >50MB via local CDP)', async () => {
     const f = path.join(os.tmpdir(), 'surf-upload-test.txt');
     fs.writeFileSync(f, 'hi');
     must(await S(['upload', '#file', f]));
     eq(await ev('document.getElementById("fileout").textContent'), 'surf-upload-test.txt');
+    // >50MB file proves local CDP bypasses Playwright's 50MB remote buffer limit and 30s timeout.
+    const big = path.join(os.tmpdir(), `surf-upload-big-${process.pid}.bin`);
+    const fd = fs.openSync(big, 'w');
+    const bigSize = 52 * 1024 * 1024;
+    fs.writeSync(fd, Buffer.alloc(1), 0, 1, bigSize - 1);
+    fs.closeSync(fd);
+    try {
+      const r1 = await S(['upload', '#file', big], 'upload 52MB direct');
+      must(r1);
+      lt(r1.ms, 3000, '52MB direct upload daemon ms');
+      eq(await ev('document.getElementById("file").files[0].size'), String(bigSize));
+      const r2 = await S(['upload', '#file-btn', big], 'upload 52MB chooser');
+      must(r2);
+      lt(r2.ms, 3000, '52MB chooser upload daemon ms');
+      eq(await ev('document.getElementById("filebtnout").textContent'), `${path.basename(big)}:${bigSize}`);
+    } finally {
+      try { fs.unlinkSync(big); } catch {}
+    }
     has(errOf(await S(['upload', '#file', 'C:/nope/missing.txt'])), 'file not found');
   });
 
@@ -361,12 +379,14 @@ try {
     has(errOf(await S('wait --gone #count-btn --timeout 500')), 'timed out after 0.5s');
   });
 
-  await test('wait --fn polls a JS expression until truthy', async () => {
+  await test('wait --fn polls a JS expression until truthy (including strict CSP pages)', async () => {
     must(await S(['open', U('/actions.html')]));
     must(await S(['eval', 'setTimeout(() => { window.__late = 7 }, 250); 1']));
     eq(must(await S(['wait', '--fn', 'window.__late === 7'])), 'ok');
     has(errOf(await S(['wait', '--fn', 'window.__never', '--timeout', '400'])), 'timed out after 0.4s');
     has(errOf(await S(['wait', '--fn'])), 'missing expression');
+    must(await S(['open', U('/csp')]));
+    eq(must(await S(['wait', '--fn', 'document.getElementById("csp-ok")?.textContent === "ready"'])), 'ok');
   });
 
   await test('a pending settle finishes before the next read', async () => {
@@ -419,7 +439,9 @@ try {
 
   await test('status and dialog report without a browser prompt', async () => {
     has(must(await S('dialog reset')), 'accept');
-    has(must(await S('status')), 'browser: headless');
+    const st = must(await S('status'));
+    has(st, 'browser: headless');
+    match(st, /cdp port: \d+/);
   });
   // Pages that redirect or reload themselves: reads must wait for the new document, open must follow the redirect.
   await test('open follows a redirect that cuts in during load', async () => {
@@ -456,6 +478,28 @@ try {
     for (let i = 0; i < 5; i++) times.push((await S(['eval', 'document.title'], 'eval')).ms);
     times.sort((a, b) => a - b);
     lt(times[2], 150, 'median eval ' + times.join(','));
+  });
+
+  await test('surf done closes agent tab, keeps browser while another agent is active, stops when last finishes', async () => {
+    must(await S(['--agent', 'worker-a', 'open', U('/actions.html')]));
+    must(await S(['--agent', 'worker-b', 'open', U('/links.html')]));
+    const first = must(await S(['--agent', 'worker-a', 'done']));
+    has(first, 'closed 1 tab');
+    has(first, 'kept open');
+    has(first, 'worker-b');
+    // worker-b's tab is still alive and working
+    has(must(await S(['--agent', 'worker-b', 'url'])), '/links.html');
+    // worker-b finishing with --keep closes its tab without stopping browser
+    const keepRes = must(await S(['--agent', 'worker-b', 'done', '--keep']));
+    has(keepRes, 'kept open: --keep');
+    // Now nobody else is active: final done shuts down headless Chrome + daemon
+    const last = must(await S(['done']));
+    has(last, 'stopped headless browser');
+    await new Promise((r) => setTimeout(r, 150));
+    has(must(await S(['status'])), 'browser: not running');
+    // Calling done when already stopped prints not running without booting Chrome
+    has(must(await S(['done'])), 'not running');
+    has(must(await S(['status'])), 'browser: not running');
   });
 
 } finally {

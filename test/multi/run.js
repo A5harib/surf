@@ -119,6 +119,9 @@ try {
   await test('global command is refused while another agent is mid-command', async () => {
     const busy = surf('a', ['wait', '2500']);
     await new Promise((r) => setTimeout(r, 700));
+    const st = await surf('a', ['status']);
+    has(must(st), 'browser: headless');
+    if (st.ms > 500) throw new Error(`status waited behind a's own command: ${st.ms}ms`);
     const quick = await surf('b', ['eval', 'location.search']);
     has(must(quick), 'who=b');
     if (quick.ms > 1000) throw new Error(`b waited behind a's command: ${quick.ms}ms in the daemon`);

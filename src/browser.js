@@ -282,6 +282,7 @@ export class Session {
       mode,
       label: { person: 'open for the person (no automation)', visible: 'visible', headless: 'headless', stopped: 'not started' }[mode],
       pid: mode === 'person' ? this.person.pid : up ? this.pid : null,
+      port: up ? this.port : null,
       profile: PROFILE,
       tabs: up ? this.pages().length : 0,
       uptimeSec: mode === 'person' ? Math.round((Date.now() - this.person.started) / 1000) : up ? Math.round((Date.now() - this.startedAt) / 1000) : 0,

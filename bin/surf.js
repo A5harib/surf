@@ -73,11 +73,18 @@ async function main() {
   const agent = agentName(flags.agent);
   delete flags.agent;
 
-  if (cmd === 'stop' && !readState(paths)) { console.log('not running'); return; }
+  if (cmd === 'stop' || cmd === 'done') {
+    const st = readState(paths);
+    if (!st || !await healthy(st)) { print([{ ok: true, out: 'not running', ms: 0 }], flags.json, [{ cmd, args, flags }]); return; }
+  }
   // status must not boot a browser just to report that none is running.
   if (cmd === 'status') {
     const st = readState(paths);
-    if (!st || !await healthy(st)) { console.log(`browser: not running\nprofile: ${paths.name}\nhome: ${paths.home}`); return; }
+    if (!st || !await healthy(st)) {
+      const out = `browser: not running\nprofile: ${paths.name}\nhome: ${paths.home}`;
+      print([{ ok: true, out, ms: 0 }], flags.json, [{ cmd, args, flags }]);
+      return;
+    }
   }
 
   let cmds;

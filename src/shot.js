@@ -8,7 +8,7 @@
 // is in front, so other agents' tabs are left alone. That is the fallback when the normal capture stalls.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function capture(cdp, params, stall = 700) {
+export async function capture(cdp, params, stall = 350) {
   const first = cdp.send('Page.captureScreenshot', params);
   first.catch(() => {});
   const quick = await Promise.race([first, sleep(stall).then(() => null)]);

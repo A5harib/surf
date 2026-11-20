@@ -30,6 +30,10 @@ export function startServer() {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ items: Array.from({ length: 20 }, (_, i) => `item ${u.searchParams.get('page')}-${i}`) }));
     }
+    if (u.pathname === '/csp') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "script-src 'none'" });
+      return res.end('<!doctype html><title>CSP</title><div id="csp-ok">ready</div>');
+    }
     const rel = u.pathname === '/' ? '/index.html' : u.pathname;
     const file = path.join(DIR, path.normalize(rel));
     if (!file.startsWith(DIR) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('not found'); }

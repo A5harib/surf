@@ -55,6 +55,15 @@ const PRE = ([id, sel, mode, text]) => {
   let r = e.getBoundingClientRect();
   if (r.width === 0 && r.height === 0) return { fb: 'hidden' };
   if (mode === 'fill') {
+    if (e.isContentEditable) {
+      const host = e.closest('[contenteditable]:not([contenteditable="false"])') || e;
+      host.focus();
+      const sel = getSelection(), range = document.createRange();
+      range.selectNodeContents(host);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return { ok: true, ce: true, n0: q.n, t0: performance.now() };
+    }
     const type = (e.type || '').toLowerCase();
     const okType = e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && ['', 'text', 'search', 'url', 'tel', 'password', 'email', 'number'].includes(type));
     if (!okType || e.readOnly) return { fb: 'kind' };
@@ -242,6 +251,16 @@ export async function fill(page, t, text, nav) {
   const ctx = await begin(page, nav);
   const r = await page.evaluate(PRE, [tgt[0], tgt[1], 'fill', text]);
   if (r.fb) return r;
+  if (r.ce) {
+    const c = ctx.h.c;
+    const lines = text.split('\n');
+    if (!lines[0]) await page.keyboard.press('Delete');
+    for (let i = 0; i < lines.length; i++) {
+      if (i) await page.keyboard.press('Shift+Enter');
+      if (lines[i]) await c.send('Input.insertText', { text: lines[i] });
+    }
+    return { done: true, ctx, n0: r.n0, t0: r.t0, wait: false };
+  }
   // Short text on a scored page is typed, key by key. Long text goes in at once, as a paste would.
   if (text.length <= 120 && await careful(page)) {
     await sleep(rnd(60, 160));

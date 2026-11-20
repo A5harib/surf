@@ -393,8 +393,11 @@ async function usable(page, st) {
   if (pre?.still && !pre.splash && !fresh()) return pre;
   await race(page.evaluate(QUIET, [60, 400]), 900);
   if (fresh()) {
-    await until(() => !fresh(), 1800);
-    await race(page.evaluate(QUIET, [80, 500]), 1000);
+    // Pages that already rendered real content (Meta SPAs with continuous telemetry beacons) do not need
+    // a full 1.8s + 0.5s wait; empty/loading shells still get the full window.
+    const rich = !pre?.splash && ((pre?.textLen ?? 0) >= 200 || (await race(isoEval(page, '((document.body && document.body.innerText) || "").trim().length'), 200)) >= 200);
+    await until(() => !fresh(), rich ? 500 : 1800);
+    await race(page.evaluate(QUIET, rich ? [40, 200] : [80, 500]), rich ? 400 : 1000);
   }
   // A loading splash (Gmail's "If you're having trouble loading...", "Just a moment...") is not the page yet.
   // Wait for it to change, up to 8s; a page that stays on it is returned as is.
@@ -410,6 +413,7 @@ const READY = (blockers) => {
   return {
     still: !document.querySelector('script, iframe, frame, object, embed, meta[http-equiv="refresh" i], [onload], [onpageshow], [onerror], [onfocus], [onanimationend], [ontransitionend]'),
     splash: t.trim().length < 400 && /\bloading\b|please wait|just a moment|checking your browser/i.test(t),
+    textLen: t.trim().length,
     title: document.title,
     b: blockers(),
   };
@@ -439,6 +443,7 @@ async function act(s, f, fn) {
   let page = await s.page();
   const st = pst(page);
   const t0 = Date.now(), mark = st.navCount, docs = st.docLoads, before = page.url();
+  st.lastActAt = t0;
   const info = { notes: [], download: false, fast: null, idle: false }; // idle: the action did nothing, no settle
   const hanging = new Set(st.inflight);
   await fn(page, info);
@@ -1225,6 +1230,7 @@ export const commands = {
     const t0 = Date.now();
     const page = f.new ? await (await s.page(), s.context.newPage()) : await s.page();
     s.current = page;
+    pst(page).lastActAt = t0;
     await fastReady?.(); // a blocklist for this page may still be installing
     await netReady?.().catch(() => {}); // and request routes (src/net.js)
     try {
@@ -1289,14 +1295,16 @@ export const commands = {
   // find <query>: where is the thing I want to click or fill?
   async find(s, args, f) {
     const page = await s.page();
+    const st = pst(page);
     const q = args.join(' ');
     if (!q) throw new Error('missing query. Example: surf find "sign in"');
     if (typeof snap.find === 'function') {
-      // Right after open or a click the element may render a moment later: look again for a second or so before giving up.
+      // Right after open or a click the element may render a moment later: retry up to 1.5s if recent, else one quick recheck.
       let r = await snap.find(page, q, f);
       const miss = (x) => typeof x === 'string' && x.startsWith('no interactive element matches');
-      for (let end = Date.now() + 1500; miss(r) && Date.now() < end && !page.isClosed();) {
-        await sleep(250);
+      const retryMs = (Date.now() - (st.lastActAt || 0) < 3500) ? 1500 : 200;
+      for (let end = Date.now() + retryMs; miss(r) && Date.now() < end && !page.isClosed();) {
+        await sleep(Math.min(200, retryMs));
         r = await snap.find(page, q, f).catch(() => r);
       }
       return typeof r === 'string' ? r : JSON.stringify(r, null, 2);
@@ -1428,9 +1436,64 @@ export const commands = {
     const abs = files.map((p) => path.resolve(p));
     for (const p of abs) if (!fs.existsSync(p)) throw new Error(`file not found: ${p}`);
     return act(s, f, async (page, info) => {
+      const st = pst(page);
+      info.fast = await fast.arm(page, st, true);
       const el = await target(s, t, f);
-      if (await el.evaluate((e) => e.tagName === 'INPUT' && e.type === 'file')) await el.setInputFiles(abs);
-      else { // a styled button that opens the chooser
+      const isFileInput = await el.evaluate((e) => e.tagName === 'INPUT' && e.type === 'file');
+      const ownerFrame = await el.ownerFrame().catch(() => null);
+      const inMain = !ownerFrame || ownerFrame === page.mainFrame();
+      // Local Chrome over connectOverCDP: Playwright's setInputFiles base64-encodes files over WS
+      // (caps at 50 MB and times out at 30 s on 30+ MB videos). Direct CDP DOM.setFileInputFiles
+      // passes local paths straight to Chrome in ~10 ms with no size cap.
+      if (isFileInput) {
+        if (inMain) {
+          const cdp = (await fast.hook(page)).c;
+          const sym = '__surf_up_' + Math.random().toString(36).slice(2);
+          let objId;
+          try {
+            await el.evaluate((e, k) => { window[Symbol.for(k)] = e; }, sym);
+            const r = await cdp.send('Runtime.evaluate', { expression: `window[Symbol.for(${JSON.stringify(sym)})]`, returnByValue: false });
+            objId = r?.result?.objectId;
+            if (!objId) throw new Error('no objectId');
+            await cdp.send('DOM.setFileInputFiles', { objectId: objId, files: abs });
+            return;
+          } catch (e) {
+            if (/file not found/i.test(e?.message || '')) throw e;
+            // Fallback to Playwright for unusual contexts
+          } finally {
+            await el.evaluate((_, k) => { delete window[Symbol.for(k)]; }, sym).catch(() => {});
+            if (objId) cdp.send('Runtime.releaseObject', { objectId: objId }).catch(() => {});
+          }
+        }
+        await el.setInputFiles(abs);
+      } else { // a styled button that opens the chooser
+        if (inMain) {
+          const cdp = (await fast.hook(page)).c;
+          const T = timeout(f);
+          let timer, onOpen;
+          await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true });
+          try {
+            const opened = new Promise((resolve, reject) => {
+              onOpen = (ev) => { clearTimeout(timer); cdp.off('Page.fileChooserOpened', onOpen); resolve(ev); };
+              timer = setTimeout(() => { cdp.off('Page.fileChooserOpened', onOpen); reject(new Error(`file chooser did not open after ${sec(T)}`)); }, T);
+              cdp.on('Page.fileChooserOpened', onOpen);
+            });
+            opened.catch(() => {});
+            const clickNow = async () => {
+              const fr = await fast.click(page, t, st, 'left');
+              if (!fr.done) await clickEl(el, f, info, t);
+            };
+            const [ev] = await Promise.all([opened, clickNow()]);
+            if (ev?.backendNodeId) {
+              await cdp.send('DOM.setFileInputFiles', { backendNodeId: ev.backendNodeId, files: abs });
+              return;
+            }
+          } finally {
+            clearTimeout(timer);
+            if (onOpen) cdp.off('Page.fileChooserOpened', onOpen);
+            await cdp.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+          }
+        }
         const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: timeout(f) }), clickEl(el, f, info, t)]);
         await chooser.setFiles(abs);
       }
@@ -1579,7 +1642,7 @@ export const commands = {
         return page.evaluate(`(async () => { ${code}\n })()`).then((v) => ({ v, body: true }), (e2) => { throw new Error(oneLine(e2)); });
       });
     }
-    if (r.v === undefined && r.body) return 'undefined (a statement body needs "return" to give a value)';
+    if (r.v === undefined && r.body && !/\breturn\b/.test(code)) return 'undefined (a statement body needs "return" to give a value)';
     return fmt(r.v);
   },
 
@@ -1768,6 +1831,7 @@ export const commands = {
       up ? `tabs: ${i.tabs}` : null,
       up && s.current ? `current: ${s.current.url()}` : null,
       i.pid ? `chrome pid: ${i.pid}, up ${i.uptimeSec}s${i.reattached ? ', reattached after a daemon restart' : ''}` : null,
+      i.port ? `cdp port: ${i.port}` : null,
       `home: ${HOME}`,
       `profile: ${PROFILE}`,
       `daemon pid: ${process.pid}`,
@@ -1798,7 +1862,25 @@ async function waitOnce(s, [what], f) {
     } else if (f.fn) { // a JS expression, polled every 25ms until truthy (returns at once if it already is)
       const expr = f.fn === true ? what : f.fn;
       if (!expr || expr === true) throw new Error('missing expression. Example: surf wait --fn "document.querySelectorAll(\'li\').length > 10"');
-      await page.waitForFunction(expr, null, { timeout: to, polling: 25 }).catch((e) => lost(e, `--fn ${clip(expr, 60)} to be truthy`));
+      try {
+        await page.waitForFunction(expr, null, { timeout: to, polling: 25 });
+      } catch (e) {
+        if (!/EvalError|Content Security Policy|unsafe-eval/i.test(e?.message || '')) lost(e, `--fn ${clip(expr, 60)} to be truthy`);
+        // Strict CSP sites (Facebook, Threads, GitHub) forbid new Function() inside waitForFunction.
+        // Fall back to polling via CDP Runtime.evaluate, which bypasses page CSP.
+        const cdp = (await fast.hook(page)).c;
+        const src = expr.replace(/;\s*$/, '');
+        const end = Date.now() + to;
+        let ok = false;
+        while (Date.now() < end) {
+          if (page.isClosed()) throw new Error('Target closed');
+          const r = await cdp.send('Runtime.evaluate', { expression: `Boolean((${src}))`, returnByValue: true, awaitPromise: true }).catch(() => null);
+          if (r?.exceptionDetails) throw new Error(oneLine(r.exceptionDetails.exception?.description || r.exceptionDetails.text));
+          if (r?.result?.value) { ok = true; break; }
+          await sleep(50);
+        }
+        if (!ok) throw new Error(`timed out after ${sec(to)} waiting for --fn ${clip(expr, 60)} to be truthy`);
+      }
     } else if (f.idle || load === 'networkidle') await idle(st, to);
     else if (f.text) await page.getByText(f.text).first().waitFor({ timeout: to }).catch((e) => lost(e, `text "${f.text}"`));
     else if (f.url) await page.waitForURL(f.url, { timeout: to }).catch((e) => lost(e, `url ${f.url}`));

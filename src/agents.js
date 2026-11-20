@@ -57,7 +57,7 @@ window. Ask the user to sign in, then \`surf hide\`. The login is saved for ever
 
 - Never type passwords or secrets the user did not give you for this task.
 - Prefer one \`surf batch\` over many separate calls when the steps are known.
-- Run \`surf stop\` only when asked. The warm browser is what makes surf fast.
+- When your browsing task is done, run \`surf done\` (same \`--profile\` / \`--agent\`) to close your tabs and stop headless Chrome when no other agent or visible window needs it. Run \`surf stop\` only when asked.
 `;
 
 // ---- instruction text -------------------------------------------------------------------

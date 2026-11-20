@@ -592,14 +592,25 @@ fn run() -> Res<i32> {
     let agent = agent_name(flags.get("agent"))?;
     flags.shift_remove("agent");
     let state = home.join("daemon.json");
-    if cmd == "stop" && read_state(&state).is_none() {
-        write_out(b"not running\n");
+    if (cmd == "stop" || cmd == "done")
+        && !read_state(&state).as_ref().and_then(endpoint).is_some_and(|ep| healthy(&ep))
+    {
+        if truthy(flags.get("json")) {
+            write_out(format!("{}\n", json!({ "ok": true, "out": "not running", "ms": 0 })).as_bytes());
+        } else {
+            write_out(b"not running\n");
+        }
         return Ok(0);
     }
 
     // status must not boot a browser just to report that none is running.
     if cmd == "status" && !read_state(&state).as_ref().and_then(endpoint).is_some_and(|ep| healthy(&ep)) {
-        write_out(format!("browser: not running\nprofile: {name}\nhome: {}\n", home.display()).as_bytes());
+        let out = format!("browser: not running\nprofile: {name}\nhome: {}", home.display());
+        if truthy(flags.get("json")) {
+            write_out(format!("{}\n", json!({ "ok": true, "out": out, "ms": 0 })).as_bytes());
+        } else {
+            write_out(format!("{out}\n").as_bytes());
+        }
         return Ok(0);
     }
 

@@ -35,6 +35,7 @@
   <div id="editor" contenteditable="true" role="textbox" aria-label="Message"></div><div id="editor-out"></div>
   <input id="key" placeholder="press keys"><span id="keyout"></span>
   <input id="file" type="file"><span id="fileout"></span>
+  <button id="file-btn">Pick file</button><span id="filebtnout"></span>
 </section>
 <div style="height:2500px"></div>
 <button id="offscreen">Far away</button>
@@ -64,5 +65,6 @@
   $('editor').addEventListener('input', () => { $('editor-out').textContent = $('editor').innerText.replace(/\n/g, '|'); });
   $('key').onkeydown = (e) => { $('keyout').textContent = e.key; };
   $('file').onchange = () => { $('fileout').textContent = $('file').files[0].name; };
+  $('file-btn').onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.onchange = () => { $('filebtnout').textContent = `${i.files[0].name}:${i.files[0].size}`; }; i.click(); };
   fetch('/api/data');
 </script>
