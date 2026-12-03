@@ -189,9 +189,6 @@ export function setup({ home = os.homedir(), dryRun = false, remove = false, roo
     results[t.id] = r;
     out(`${t.label}: ${r} (${t.file})`);
   }
-  if (results.claude === 'written') {
-    out('Note: ~/.claude/skills is a git repo you sync. Push the new skill with:\n  bash ~/.claude/skills/.sync.sh push "add surf skill"');
-  }
   return results;
 }
 

@@ -1,0 +1,55 @@
+{
+  "group": "policy",
+  "valueFlags": [],
+  "localValueFlags": [
+    "owner",
+    "tags",
+    "allow-domains",
+    "deny-domains",
+    "capabilities",
+    "upload-dirs",
+    "confirm-before",
+    "require-token",
+    "label",
+    "agents",
+    "file"
+  ],
+  "commands": [],
+  "subcommands": [
+    {
+      "parent": "profile",
+      "name": "new",
+      "capability": "admin",
+      "usage": "surf profile new <name> [--from <name>] [--owner <user>] [--tags a,b]",
+      "summary": "create a profile with optional metadata in profile.json"
+    },
+    {
+      "parent": "profile",
+      "name": "info",
+      "capability": "read",
+      "usage": "surf profile info [name]",
+      "summary": "show profile metadata, policy rules, scoped tokens, and running state"
+    },
+    {
+      "parent": "profile",
+      "name": "policy",
+      "capability": "admin",
+      "usage": "surf profile policy [name] [--allow-domains a,b] [--deny-domains x,y] [--capabilities read,act] [--upload-dirs d1,d2] [--confirm-before submit] [--require-token on|off]",
+      "summary": "view or update per-profile policy guardrails in profile.json"
+    },
+    {
+      "parent": "profile",
+      "name": "token",
+      "capability": "admin",
+      "usage": "surf profile token [name] [--label x] [--agents a,b] [--capabilities read,act] [--allow-domains d] [--deny-domains d]",
+      "summary": "mint a scoped agent token (stores SHA-256 hash in profile.json, prints plaintext once)"
+    },
+    {
+      "parent": "eval",
+      "name": "--file",
+      "capability": "eval",
+      "usage": "surf eval - | surf eval --file <path>",
+      "summary": "read JS source from stdin or a file to bypass shell quoting issues"
+    }
+  ]
+}

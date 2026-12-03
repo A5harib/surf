@@ -128,7 +128,7 @@ export async function loadAll(browser, list = extList()) {
 }
 
 // "surf ext solo": with custom extensions on, Chrome also runs every extension the profile got from
-// Chrome sync. On a synced a5harib profile (VPN proxy, Claude, video tools) headless Chrome crashed or
+// Chrome sync. On a synced profile with VPN/proxy/video extensions, headless Chrome crashed or
 // hung every minute or two. The guard extension switches those off with chrome.management. That
 // state syncs to the person's other computers unless Extensions sync is off for this profile.
 const SOLO = path.join(HOME, 'extensions-solo.json');

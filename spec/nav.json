@@ -1,0 +1,14 @@
+{
+  "group": "nav",
+  "valueFlags": ["wait", "timeout"],
+  "commands": [
+    { "name": "open", "aliases": ["goto", "navigate", "go"], "capability": "read", "usage": "surf open <url> [--new] [--wait load|networkidle]", "summary": "go to a page, prints title and url", "local": false },
+    { "name": "back", "aliases": [], "capability": "read", "usage": "surf back", "summary": "previous page in history", "local": false },
+    { "name": "forward", "aliases": [], "capability": "read", "usage": "surf forward", "summary": "next page in history", "local": false },
+    { "name": "reload", "aliases": [], "capability": "read", "usage": "surf reload [--wait load|networkidle]", "summary": "reload the current tab", "local": false },
+    { "name": "url", "aliases": [], "capability": "read", "usage": "surf url", "summary": "full url of the current tab", "local": false, "survivesNav": true },
+    { "name": "title", "aliases": [], "capability": "read", "usage": "surf title", "summary": "title of the current tab", "local": false, "survivesNav": true },
+    { "name": "tabs", "aliases": [], "capability": "read", "usage": "surf tabs [--all]", "summary": "list tabs, numbered from 1; --all shows every agent's tabs", "local": false },
+    { "name": "tab", "aliases": [], "capability": "act", "usage": "surf tab <n> | tab new [url] | tab close [n]", "summary": "switch, open or close a tab", "local": false }
+  ]
+}

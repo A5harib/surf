@@ -4,15 +4,18 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { REPO_HOME } from './paths.js';
+import { VALUE_FLAGS as SPEC_VALUE_FLAGS, SPEC_HASH } from './spec.js';
 
 export const DAEMON = path.join(path.dirname(fileURLToPath(import.meta.url)), 'daemon.js');
-// Flags that take a value. Must stay in sync with VALUE_FLAGS in client/src/main.rs.
+// Flags that take a value, from spec/*.json (valueFlags). Must stay in sync with VALUE_FLAGS in client/src/main.rs.
 // A value flag only consumes the next word if that word is not itself a --flag,
 // so `wait --load --timeout 5` reads as load=true, timeout=5.
-const VALUE_FLAGS = new Set(['profile', 'session', 'out', 'timeout', 'wait', 'frame', 'button', 'max', 'delay', 'type', 'quality', 'url', 'text', 'el', 'gone', 'load', 'filter', 'scale', 'max-height', 'agent', 'accuracy', 'origin', 'status', 'body', 'body-file', 'header', 'headers', 'method', 'data', 'domain', 'path', 'expires', 'samesite'])
+// The list below is the fallback for a missing or broken spec dir (src/ copied without spec/).
+export const VALUE_FLAGS = SPEC_VALUE_FLAGS.size ? SPEC_VALUE_FLAGS : new Set(['accuracy', 'agent', 'attr', 'backend', 'body', 'body-file', 'button', 'data', 'delay', 'dir', 'domain', 'el', 'email', 'expires', 'file', 'filter', 'frame', 'gate-id', 'gone', 'grep', 'header', 'headers', 'hide', 'level', 'load', 'max', 'max-height', 'method', 'note', 'origin', 'otp', 'out', 'passphrase', 'path', 'profile', 'quality', 'reason', 'samesite', 'scale', 'secret-file', 'session', 'site', 'status', 'table', 'text', 'timeout', 'token', 'ttl', 'type', 'url', 'var', 'wait', 'within']);
 
 export function parse(argv) {
   const args = [];
@@ -53,10 +56,33 @@ function readCurrent() {
   try { return fs.readFileSync(CURRENT(), 'utf8').trim(); } catch { return ''; }
 }
 
-// --profile/--session, then SURF_PROFILE/SURF_SESSION, then `surf profile use`, then "default".
-export function profileName(flag) {
+// Walk upward from cwd looking for a `.surf` file with `profile=<name>` (ignoring `#` comments).
+export function findProjectProfile(cwd = process.cwd()) {
+  let dir = path.resolve(cwd);
+  while (true) {
+    const candidate = path.join(dir, '.surf');
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        const text = fs.readFileSync(candidate, 'utf8');
+        for (const rawLine of text.split(/\r?\n/)) {
+          const line = rawLine.replace(/#.*$/, '').trim();
+          if (!line) continue;
+          const m = line.match(/^profile\s*=\s*(\S+)$/i);
+          if (m) return m[1];
+        }
+      }
+    } catch {}
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return '';
+}
+
+// --profile/--session, then SURF_PROFILE/SURF_SESSION, then upward `.surf`, then `surf profile use`, then "default".
+export function profileName(flag, cwd = process.cwd()) {
   if (flag === true) throw new Error('--profile needs a name, e.g. --profile work');
-  const n = flag || process.env.SURF_PROFILE || process.env.SURF_SESSION || readCurrent() || 'default';
+  const n = flag || process.env.SURF_PROFILE || process.env.SURF_SESSION || findProjectProfile(cwd) || readCurrent() || 'default';
   if (!NAME_RE.test(n)) throw new Error(`bad profile name "${n}". Use letters, digits, dot, dash or underscore (max 40).`);
   return n;
 }
@@ -81,33 +107,78 @@ export function resolve(flag) {
 // The daemon only reads SURF_HOME; clear the selectors so it cannot re-resolve to a different dir.
 export const daemonEnv = (paths) => ({ ...process.env, SURF_HOME: paths.home, SURF_SESSION: '', SURF_PROFILE: '' });
 
+// Named Pipe (Windows) or Unix Domain Socket path for a profile home.
+// Must match Lane D (src/ipc.js) and Lane R (client/src/main.rs).
+export function pipePath(home) {
+  if (process.platform === 'win32') {
+    const h = crypto.createHash('sha256').update(path.resolve(home).toLowerCase()).digest('hex').slice(0, 16);
+    return `\\\\.\\pipe\\surf-${h}`;
+  }
+  return path.join(home, 'daemon.sock');
+}
+
+export function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
 export function readState(paths) {
   try { return JSON.parse(fs.readFileSync(paths.state, 'utf8')); } catch { return null; }
 }
 
-// node:http, not fetch: fetch pulls in undici on first use, which costs tens of ms per call.
-// agent:false so no keep-alive socket holds the process open after the reply.
-function request(st, method, url, body) {
+function rawRequest(opts, body) {
   return new Promise((resolve, reject) => {
-    const headers = { 'x-surf-token': st.token };
-    if (body) Object.assign(headers, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
-    const req = http.request({ host: '127.0.0.1', port: st.port, method, path: url, headers, agent: false }, (res) => {
+    const req = http.request(opts, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
       res.on('error', reject);
     });
     req.on('error', reject);
-    req.setNoDelay(true);
+    if (!opts.socketPath) req.setNoDelay(true);
     req.end(body);
   });
 }
 
-export async function healthy(st) {
-  try { return (await request(st, 'GET', '/health')).status === 200; } catch { return false; }
+// node:http, not fetch: fetch pulls in undici on first use, which costs tens of ms per call.
+// agent:false so no keep-alive socket holds the process open after the reply.
+async function request(st, method, url, body) {
+  const headers = { 'x-surf-token': st.token };
+  if (process.env.SURF_CAP_TOKEN) headers['x-surf-cap-token'] = process.env.SURF_CAP_TOKEN;
+  if (body) Object.assign(headers, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+
+  if (st.pipe) {
+    try {
+      return await rawRequest({ socketPath: st.pipe, method, path: url, headers: { host: '127.0.0.1', ...headers }, agent: false }, body);
+    } catch (e) {
+      if (!st.port || (e.code !== 'ENOENT' && e.code !== 'ECONNREFUSED')) throw e;
+    }
+  }
+  return rawRequest({ host: '127.0.0.1', port: st.port, method, path: url, headers, agent: false }, body);
 }
 
-// Returns {port, token, pid} for a running daemon, spawning one if needed.
+export async function healthy(st) {
+  if (!st) return false;
+  if (st.pid != null && !pidAlive(st.pid)) return false;
+  let r;
+  try { r = await request(st, 'GET', '/health'); } catch { return false; }
+  if (r.status !== 200) return false;
+  const text = (r.body || '').trim();
+  if (text === 'ok') return true;
+  let info;
+  try { info = JSON.parse(text); } catch { return false; }
+  if (!info || info.ok === false) return false;
+  if (SPEC_HASH && info.spec_hash && info.spec_hash !== SPEC_HASH && info.idle === true) {
+    await send(st, [{ cmd: 'stop', args: [], flags: {} }]).catch(() => {});
+    if (st.pid != null) {
+      for (let i = 0; i < 20 && pidAlive(st.pid); i++) await sleep(25);
+    }
+    return false;
+  }
+  return true;
+}
+
+// Returns {port, pipe?, token, pid} for a running daemon, spawning one if needed.
 export async function ensureDaemon(paths, opts = {}) {
   let st = readState(paths);
   if (st && await healthy(st)) return st;
@@ -135,13 +206,13 @@ export async function send(st, cmds, agent) {
   try { return JSON.parse(r.body).results; } catch { throw new Error('daemon sent a malformed reply, see daemon.log'); }
 }
 
-// Warm path is one request. Only a refused connection or a stale token (the request never ran)
-// falls back to the slow path of probing and spawning; any other failure is real and is thrown.
+// Warm path is one request. Only a dead PID, refused connection, missing pipe, or stale token
+// (the request never ran) falls back to the slow path of probing and spawning; any other failure is real and is thrown.
 export async function call(paths, cmds, agent = agentName()) {
   const st = readState(paths);
-  if (st) {
+  if (st && (st.pid == null || pidAlive(st.pid))) {
     try { return await send(st, cmds, agent); } catch (e) {
-      if (e.code !== 'ECONNREFUSED' && e.status !== 403) throw e;
+      if (e.code !== 'ECONNREFUSED' && e.code !== 'ENOENT' && e.code !== 'EPIPE' && e.status !== 403) throw e;
     }
   }
   // `show` replaces the browser with a plain one, so a fresh daemon should not boot headless Chrome first.

@@ -13,6 +13,10 @@ path = "src/main.rs"
 # arbitrary_precision keeps number text as the daemon wrote it (1e+21, 1.0).
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 
+[build-dependencies]
+# build.rs hashes spec/*.json exactly like src/spec.js, so it needs the same key order and number text.
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+
 [profile.release]
 opt-level = 3
 lto = true

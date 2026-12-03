@@ -80,7 +80,7 @@ const PRE = ([id, sel, mode, text]) => {
   let t = document.elementFromPoint(x, y);
   while (t && t.shadowRoot && t.shadowRoot.elementFromPoint) { const u = t.shadowRoot.elementFromPoint(x, y); if (!u || u === t) break; t = u; }
   if (!t || (t !== e && !e.contains(t) && !t.contains(e))) return { fb: 'covered' };
-  return { x, y, w: r.width, h: r.height, n0: q.n, t0: performance.now(), download: !!e.closest('a[download]') };
+  return { x, y, w: r.width, h: r.height, n0: q.n, t0: performance.now(), download: !!e.closest('a[download]'), len: document.body ? document.body.textContent.length : 0 };
 };
 
 // After the action: when asked, wait until the DOM has been still for `quiet` ms, counted from the later of the last
@@ -111,6 +111,7 @@ const QUIET = async ([still, cap]) => {
 // ---- per page / per browser state ------------------------------------------------------------
 
 const PAGE = new WeakMap();   // page -> Promise<{ c, sig }>
+const LAST = new WeakMap();   // page -> { url, at, docs, n0 } of the last action that went through begin()
 const BROWSER = new WeakMap(); // browser -> Promise<{ n }>
 
 export function hook(page) {
@@ -154,6 +155,8 @@ export function watchTargets(browser) {
 // Everything the caller must remember about "before the action".
 export async function begin(page, nav) {
   const [h, tg] = await Promise.all([hook(page), watchTargets(page.context().browser())]);
+  // The "before" of this action, for wait --change: a change the action caused before the wait started still counts.
+  LAST.set(page, { url: page.url(), at: Date.now(), docs: nav ? nav.docLoads : undefined, n0: undefined });
   return { h, tg, sig: h.sig, dcl: h.dcl, targets: tg.n, pre: new Set(nav ? nav.inflight : []) };
 }
 
@@ -215,6 +218,8 @@ export async function click(page, t, nav, kind = 'left') {
   const r = await page.evaluate(PRE, [tgt[0], tgt[1], box ? kind : 'click']);
   if (r.fb) return r;
   if (r.noop) return { done: true, noop: true };
+  const last = LAST.get(page);
+  if (last) { last.n0 = r.n0; last.len = r.len; }
   const c = ctx.h.c;
   let { x, y } = r;
   const slow = await careful(page);
@@ -276,8 +281,10 @@ export async function arm(page, nav, wait = true) {
   const n0 = await race(page.evaluate(() => {
     const K = Symbol.for('surf.q');
     if (!window[K]) { const q = window[K] = { n: 0, t: 0 }; new MutationObserver(() => { q.n++; q.t = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
-    return [window[K].n, performance.now()];
+    return [window[K].n, performance.now(), document.body ? document.body.textContent.length : 0];
   }), 2000);
+  const last = LAST.get(page);
+  if (last && n0) { last.n0 = n0[0]; last.len = n0[2]; }
   return { ctx, n0: n0 ? n0[0] : 0, t0: n0 ? n0[1] : 0, wait };
 }
 
@@ -325,6 +332,8 @@ export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip 
   const mark = marks.navCount, docs = marks.docLoads;
   const barrier = (frame) => race(look ? page.evaluate(`(${POST})(${JSON.stringify([a.n0, quiet, cap, false, frame])}).then((r) => (r.look = (${look})(), r))`) : page.evaluate(POST, [a.n0, quiet, cap, false, frame]), 600);
   let r = await barrier(false);
+  const last = LAST.get(page);
+  if (last && a.n0 !== undefined) last.n0 = a.n0;
   // No navigation announced yet: give timers and rAF the action scheduled one frame to start theirs.
   if (a.wait && r !== undefined && a.ctx.h.sig === a.ctx.sig) r = await barrier(true);
   const popup = a.ctx.tg.n !== a.ctx.targets;
@@ -363,7 +372,8 @@ export async function finish(page, nav, marks, a, { quiet = 20, cap = 250, skip 
     if (navigating()) await settleNav(page, nav);
   })();
   const still = r !== undefined && nav.navCount === mark && !navigating();
-  return { popup, rest: rest.catch(() => {}), look: still && look ? r.look : undefined };
+  // moved: the DOM changed before the reply (undefined when the barrier did not answer, e.g. mid-navigation).
+  return { popup, rest: rest.catch(() => {}), look: still && look ? r.look : undefined, moved: r === undefined ? undefined : !!r.moved, navigated: !still };
 }
 
 // A navigation is under way: wait for it to commit and for the new document to leave 'loading'. What the reply
@@ -395,4 +405,104 @@ export async function quiet(page, still = 40, cap = 400) {
   await race(page.evaluate(QUIET, [still, cap]), cap + 500);
 }
 
-export const _internals = { PRE, POST, QUIET, fastTarget, NAV_READY };
+// ---- wait --change ---------------------------------------------------------------------------
+//
+// A cheap fingerprint of the page: url, length of the body text, the mutation counter and how many controls there are.
+// One evaluate, no layout (textContent, not innerText), so it can be polled every 50ms on a large page.
+const FP = () => {
+  const K = Symbol.for('surf.q');
+  if (!window[K]) { const q = window[K] = { n: 0, t: 0 }; new MutationObserver(() => { q.n++; q.t = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
+  const b = document.body;
+  return {
+    url: location.href,
+    len: b ? b.textContent.length : 0,
+    n: window[K].n,
+    t: performance.now() - window[K].t,
+    ia: b ? b.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[contenteditable=""],[contenteditable=true]').length : 0,
+  };
+};
+
+export async function fingerprint(page) { return race(page.evaluate(FP), 1500); }
+
+// The last action's "before" on this page, if it is recent and nothing slower ran since. Used once.
+export function lastAction(page, sinceMs = 30000) {
+  const l = LAST.get(page);
+  if (!l || Date.now() - l.at > sinceMs) return null;
+  return l;
+}
+
+const shortU = (u) => { try { const x = new URL(u); return (x.host + x.pathname + x.search).replace(/\/$/, '') || u; } catch { return u; } };
+const signed = (n) => (n > 0 ? '+' + n : String(n));
+
+// Wait until the page actually changes: the url, a new document, or the DOM moving materially (text length or the
+// number of controls changes, or a burst of mutations). Then let it settle (DOM quiet, the requests it started) and say
+// what changed. nav: the page's hook state (navCount, docLoads, navPending, inflight). Throws on timeout.
+// opts: timeout (ms), fresh (ignore the last action's baseline), quiet (ms of DOM silence to call it settled).
+export async function waitChange(page, nav, { timeout = 15000, fresh = false, quiet = 150, burst = 25 } = {}) {
+  const end = Date.now() + timeout;
+  const docs0 = nav ? nav.docLoads : 0, navs0 = nav ? nav.navCount : 0;
+  let last = fresh ? null : lastAction(page);
+  // A slower action (the Playwright path) ran after the one we know about: its "before" is not ours.
+  if (last && nav && nav.lastActAt && nav.lastActAt > last.at + 50) last = null;
+  LAST.delete(page); // one wait per action; the next one starts from now
+  // Requests hanging before the wait (long polls, beacons) are not what brings the change.
+  const hanging = new Set(nav ? nav.inflight : []);
+  const settleAfter = async () => {
+    // Requests started since are likely the rest of the change (a list that renders in two steps): up to 3s.
+    const busy = () => nav && [...nav.inflight].some((q) => !hanging.has(q));
+    for (const stop = Math.min(end, Date.now() + 3000); busy() && Date.now() < stop;) await sleep(25);
+    if (nav && (nav.navPending > 0 || nav.navCount !== navs0)) await settleNav(page, nav, { cap: Math.max(1000, end - Date.now()) }).catch(() => {});
+    await race(page.evaluate(QUIET, [quiet, 2000]), 2600);
+  };
+  const navLine = async () => { await settleAfter(); return `changed: url -> ${shortU(page.url())}`; };
+
+  // 1. Something the last action did may have landed already (a navigation, a re-render after its fetch).
+  if (last) {
+    if (page.url() !== last.url) return navLine();
+    if (last.docs !== undefined && nav && nav.docLoads !== last.docs) { await settleAfter(); return `changed: new document (${shortU(page.url())})`; }
+  }
+  let base = await fingerprint(page);
+  if (base === undefined) { // mid-navigation: the context is being replaced
+    if (nav) await settleNav(page, nav, { cap: Math.max(1000, end - Date.now()) }).catch(() => {});
+    return navLine();
+  }
+  if (last && last.n0 !== undefined && base.n >= last.n0 && (base.n - last.n0 >= burst || (base.n !== last.n0 && last.len !== undefined && base.len !== last.len))) {
+    await settleAfter();
+    const now = (await fingerprint(page)) || base;
+    const bits = [`+${now.n - last.n0} mutations`];
+    if (last.len !== undefined && now.len !== last.len) bits.push(`text ${signed(now.len - last.len)} chars`);
+    return `changed: dom (${bits.join(', ')} since the last action)`;
+  }
+
+  // 2. Poll the fingerprint until it moves.
+  for (;;) {
+    if (page.isClosed()) throw new Error('the tab closed while waiting for a change');
+    if (nav && (nav.docLoads !== docs0 || nav.navCount !== navs0) && page.url() !== base.url) return navLine();
+    const fp = await fingerprint(page);
+    if (fp === undefined) { // context destroyed: a navigation is under way
+      if (nav) await settleNav(page, nav, { cap: Math.max(1000, end - Date.now()) }).catch(() => {});
+      if (page.url() !== base.url) return navLine();
+      base = (await fingerprint(page)) || base;
+      if (nav && nav.docLoads !== docs0) { await settleAfter(); return `changed: new document (${shortU(page.url())})`; }
+    } else {
+      if (fp.url !== base.url) return navLine();
+      if (fp.n < base.n) { await settleAfter(); return `changed: new document (${shortU(page.url())})`; } // counter restarted
+      const material = fp.n !== base.n && (fp.len !== base.len || fp.ia !== base.ia || fp.n - base.n >= burst);
+      if (material) {
+        await settleAfter();
+        const now = (await fingerprint(page)) || fp;
+        if (now.url !== base.url) return `changed: url -> ${shortU(now.url)}`;
+        const bits = [`+${now.n - base.n} mutations`];
+        if (now.len !== base.len) bits.push(`text ${signed(now.len - base.len)} chars`);
+        if (now.ia !== base.ia) bits.push(`${signed(now.ia - base.ia)} controls`);
+        return `changed: dom (${bits.join(', ')})`;
+      }
+    }
+    if (Date.now() >= end) break;
+    await sleep(50);
+  }
+  const pend = nav ? nav.inflight.size : 0;
+  throw new Error(`no change after ${Math.round(timeout / 100) / 10}s: url, text and controls stayed the same${pend ? ` (${pend} request${pend === 1 ? '' : 's'} still in flight)` : ''}. Check with "surf snap", or wait for something specific: surf wait --text "..." or surf wait <selector>.`);
+}
+
+export const _internals = { PRE, POST, QUIET, fastTarget, NAV_READY, FP };

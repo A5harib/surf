@@ -168,3 +168,71 @@ export const readCommands = {
     catch (e) { throw selectorError(e, sel, 0); }
   },
 };
+
+// ---- list and has ----------------------------------------------------------------------------
+//
+//   list <selector> [--attr href,src,alt] [--max N] [--json]   one line per match: text | attr=value ...
+//   has <text|selector> [--selector] [--quiet] [--timeout ms]   "yes", or an error "not found: ..." (exit 1)
+//
+// Both are one evaluate. Selectors go through a Playwright locator, so css, text=, role= and xpath all work.
+
+// In page: text and the asked attributes of each element. href and src come back absolute.
+function listRows(els, [attrs, max]) {
+  const norm = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+  return {
+    n: els.length,
+    rows: els.slice(0, max).map((e) => {
+      const text = norm(e.innerText || e.textContent) || norm(e.getAttribute('aria-label') || e.getAttribute('alt') || e.getAttribute('title') || e.getAttribute('placeholder') || ('value' in e ? e.value : ''));
+      const row = { text };
+      for (const a of attrs) {
+        let v = (a === 'href' || a === 'src') && typeof e[a] === 'string' && e.getAttribute(a) !== null ? e[a] : e.getAttribute(a);
+        if (v === null && a === 'value' && 'value' in e) v = e.value;
+        if (v === null && a === 'text') continue;
+        row[a] = v;
+      }
+      return row;
+    }),
+  };
+}
+
+const clipText = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
+const isSelectorLike = (q) => /^[\[.#]/.test(q) || REF.test(q) || /^(css|xpath|text|role|id|data-testid)=|^\/\//.test(q);
+
+export async function listElements(page, sel, f = {}) {
+  if (!sel) throw new Error('usage: surf list <selector> [--attr href,src,alt] [--max N] [--json], e.g. surf list "a.result" --attr href');
+  const attrs = typeof f.attr === 'string' ? f.attr.split(',').map((a) => a.trim()).filter(Boolean) : [];
+  const max = f.max && Number(f.max) > 0 ? Number(f.max) : 50;
+  let r;
+  try { r = await page.locator(sel).evaluateAll(listRows, [attrs, max]); }
+  catch (e) { throw selectorError(e, sel, 0); }
+  if (f.json) return r.rows;
+  if (!r.n) return `(no elements match "${sel}")`;
+  const lines = r.rows.map((row) => [clipText(row.text || '(no text)', 120), ...attrs.filter((a) => row[a] !== undefined && row[a] !== null).map((a) => `${a}=${clipText(String(row[a]), 200)}`)].join(' | '));
+  if (r.n > max) lines.push(`… ${r.n - max} more (${r.n} match), use --max ${r.n} to see all`);
+  return lines.join('\n');
+}
+
+// true when the query is on the page now: a visible element for a selector, else visible text (case-insensitive).
+export async function hasOnPage(page, q, f = {}) {
+  if (f.selector || isSelectorLike(q)) {
+    if (REF.test(q)) return resolveRef(page, q).then((h) => h.evaluate((e) => e.isConnected && (e.checkVisibility ? e.checkVisibility() : e.getClientRects().length > 0)).finally(() => h.dispose().catch(() => {})), () => false);
+    try { return await page.locator(q).evaluateAll((els) => els.some((e) => (e.checkVisibility ? e.checkVisibility() : e.getClientRects().length > 0))); }
+    catch (e) { throw selectorError(e, q, 0); }
+  }
+  return page.evaluate((needle) => {
+    const norm = (s) => String(s || '').replace(/\s+/g, ' ').toLowerCase();
+    return norm(document.body && document.body.innerText).includes(norm(needle).trim());
+  }, q);
+}
+
+export async function hasCheck(page, q, f = {}) {
+  if (!q) throw new Error('usage: surf has <text|selector> [--selector] [--quiet] [--timeout ms], e.g. surf has "Order placed" or surf has ".error"');
+  const T = f.timeout ? Number(f.timeout) : 0;
+  const end = Date.now() + T;
+  for (;;) {
+    if (await hasOnPage(page, q, f)) return f.quiet ? '' : 'yes';
+    if (Date.now() >= end) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`not found: ${q}${T ? ` (waited ${sec(T)})` : ''}`);
+}

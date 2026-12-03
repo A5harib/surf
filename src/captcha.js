@@ -12,6 +12,12 @@
 
 import { isoEval } from './iso.js';
 
+// The shared ledger (src/ledger.js) makes a wall one agent hits visible to every agent on the profile. It is
+// optional: without it, the per-process COOL map below still keeps this daemon from re-ticking a refused box.
+const optional = (f) => import(f).catch(() => ({}));
+const ledger = await optional('./ledger.js');
+const { emitEvent = () => {} } = ledger;
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rnd = (a, b) => a + Math.random() * (b - a);
 const race = (p, ms) => { let t; return Promise.race([Promise.resolve(p).catch(() => undefined), new Promise((r) => { t = setTimeout(r, ms); })]).finally(() => clearTimeout(t)); };
@@ -104,15 +110,60 @@ async function tick(page, x, y) {
 }
 
 // A host that refused a ticked box is cooling down: more clicks there only make its bot score worse.
+// The ledger holds this for every agent on the profile (and across a restart); COOL is the fallback without it.
 const COOL = new Map(); // host -> time of the refusal
 const COOL_MS = 10 * 60 * 1000;
-const hostOf = (page) => { try { return new URL(page.url()).hostname.split('.').slice(-2).join('.'); } catch { return ''; } };
-export const cooling = (page) => { const t = COOL.get(hostOf(page)); return t && Date.now() - t < COOL_MS ? Math.ceil((COOL_MS - (Date.now() - t)) / 60000) : 0; };
+const HOLD_MS = 3 * 60 * 1000; // a wall surf could not tick goes to a person: siblings stay off it meanwhile
+const hostOf = (page) => { try { const u = page.url(); return ledger.domainOf ? ledger.domainOf(u) : new URL(u).hostname.split('.').slice(-2).join('.'); } catch { return ''; } };
+const agentFor = (page, agent) => agent ?? ledger.agentOfPage?.(page) ?? '';
+
+// Why surf should not touch this page's wall now, or '' when it may. agent: who is asking (defaults to the page's owner).
+// The agent working on the wall itself (a hold) is let through; everyone else is refused while it lasts.
+export function coolingWhy(page, agent) {
+  const d = hostOf(page);
+  if (!d) return '';
+  if (ledger.checkDomain) {
+    const r = ledger.checkDomain(d, { kind: 'read', agent: agentFor(page, agent) });
+    if (!r.ok) return r.reason;
+  }
+  const t = COOL.get(d);
+  return t && Date.now() - t < COOL_MS ? `refused: ${d} cooling down ${Math.ceil((COOL_MS - (Date.now() - t)) / 60000)}m (surf's tick was refused there)` : '';
+}
+// Minutes left on the cooldown for this page's site, 0 when it may be ticked. Sync, as shared.js calls it.
+export const cooling = (page, agent) => {
+  const d = hostOf(page);
+  if (!d) return 0;
+  if (ledger.checkDomain) {
+    const r = ledger.checkDomain(d, { kind: 'read', agent: agentFor(page, agent) });
+    if (!r.ok) return Math.max(1, Math.ceil(r.retryInMs / 60000));
+  }
+  const t = COOL.get(d);
+  return t && Date.now() - t < COOL_MS ? Math.ceil((COOL_MS - (Date.now() - t)) / 60000) : 0;
+};
 
 // Try to pass the check. Returns { ok: true, how } or { ok: false, why, tried }.
 // `tried` says whether surf clicked anything, so the caller can word its hint.
-export async function clear(page, kind, { cap = 30000, wall = false } = {}) {
+// agent: who hit the wall (defaults to the page's owner). While this runs, that agent holds the domain in the
+// ledger: its own commands go on, sibling agents asking about the same domain are refused at once, and agents on
+// other domains never notice. A refusal turns the hold into a cooldown for everyone.
+export async function clear(page, kind, { cap = 30000, wall = false, agent } = {}) {
   const t0 = Date.now(), left = () => cap - (Date.now() - t0);
+  const domain = hostOf(page), who = agentFor(page, agent);
+  let url = '';
+  try { url = page.url(); } catch {}
+  emitEvent('wall', { domain, agent: who, kind, url, wall });
+  ledger.holdWall?.(domain, { agent: who, ms: cap + 15000 });
+  const r = await clearInner(page, kind, { cap, wall, t0, left });
+  if (r.ok) ledger.releaseWall?.(domain, { agent: who });
+  else if (r.tried) {
+    COOL.set(domain, Date.now());
+    ledger.recordWall?.(domain, { agent: who, kind: `captcha ${kind}`, cooldownMs: COOL_MS, reason: r.why });
+  } else ledger.holdWall?.(domain, { agent: who, ms: HOLD_MS }); // a person takes over: keep siblings off it a while
+  emitEvent('wall', { domain, agent: who, kind, url, wall, done: true, ok: r.ok, why: r.why || r.how });
+  return r;
+}
+
+async function clearInner(page, kind, { cap, wall, t0, left }) {
   const dbg = (...a) => { if (process.env.SURF_DEBUG) console.log('captcha', ((Date.now() - t0) / 1000).toFixed(1), ...a); };
   // wall: the whole page is the check (a Cloudflare interstitial), so passing it means the page moves on.
   const interstitial = wall || (await race(isoEval(page, `(${TOKEN})(${JSON.stringify(kind)})`), 800))?.wall || false;
@@ -126,7 +177,7 @@ export async function clear(page, kind, { cap = 30000, wall = false } = {}) {
     clear2 = !s.wall && !frames(page, FRAME[kind]).length ? clear2 + 1 : 0;
     return clear2 >= 2;
   };
-  const fail = (why, tried) => { if (tried) COOL.set(hostOf(page), Date.now()); return { ok: false, tried, why }; };
+  const fail = (why, tried) => ({ ok: false, tried, why });
   let clicks = 0, frame = null, seenAt = 0, asking = 0, lastAsk;
   const clicked = new WeakSet(); // one click per widget: a second one unticks it, reopens a puzzle or fails the check
   // A Cloudflare interstitial draws its box a second or two in, and sometimes passes with no click at all.

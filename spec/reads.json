@@ -1,0 +1,21 @@
+{
+  "group": "reads",
+  "valueFlags": ["frame", "max", "filter", "out", "grep", "within", "attr", "file"],
+  "commands": [
+    { "name": "snap", "aliases": ["snapshot"], "capability": "read", "usage": "surf snap [selector] [--within target] [--grep word|/re/] [--max N] [--diff]", "summary": "page as text, interactive elements get @refs", "local": false, "survivesNav": true },
+    { "name": "find", "aliases": [], "capability": "read", "usage": "surf find <query>", "summary": "where is \"sign in\"? exact name first, then partial, then plain text", "local": false, "survivesNav": true },
+    { "name": "links", "aliases": ["link"], "capability": "read", "usage": "surf links [filter] [--max N]", "summary": "every link as: text -> url", "local": false, "survivesNav": true },
+    { "name": "text", "aliases": [], "capability": "read", "usage": "surf text [target] [--dom]", "summary": "page or element text; Google Docs, Sheets, Slides print their export", "local": false, "survivesNav": true },
+    { "name": "html", "aliases": [], "capability": "read", "usage": "surf html [target] [--out f]", "summary": "page or element outer HTML", "local": false, "survivesNav": true },
+    { "name": "eval", "aliases": ["js"], "capability": "eval", "usage": "surf eval <js> | eval --file <path> | eval -", "summary": "expression or statements (\"return x\"), prints JSON", "local": false, "survivesNav": true },
+    { "name": "get", "aliases": [], "capability": "read", "usage": "surf get text|value|html|box|styles <target> | get attr <name> <target> | get title | get url", "summary": "one property of an element or the page", "local": false, "survivesNav": true },
+    { "name": "is", "aliases": [], "capability": "read", "usage": "surf is visible|enabled|disabled|checked|editable|focused <target>", "summary": "true or false about an element", "local": false, "survivesNav": true },
+    { "name": "count", "aliases": [], "capability": "read", "usage": "surf count <selector>", "summary": "how many elements match", "local": false, "survivesNav": true },
+    { "name": "list", "aliases": [], "capability": "read", "usage": "surf list <selector> [--attr href,src,alt] [--max N] [--json]", "summary": "one line per matching element: text | attr=value", "local": false },
+    { "name": "has", "aliases": [], "capability": "read", "usage": "surf has <text|selector> [--selector] [--quiet] [--timeout ms]", "summary": "yes (exit 0) when the text or a visible match is on the page, else \"not found\" (exit 1)", "local": false },
+    { "name": "console", "aliases": ["logs"], "capability": "read", "usage": "surf console [--clear] [--max N]", "summary": "page logs and errors (last 200)", "local": false },
+    { "name": "network", "aliases": [], "capability": "net", "usage": "surf network [--filter s] [--clear] [--max N]", "summary": "requests with status and time (last 200)", "local": false },
+    { "name": "cookies", "aliases": ["cookie"], "capability": "cookies", "usage": "surf cookies [get|clear] [domain] | cookies set ...", "summary": "cookies this page sends, or every cookie for a domain", "local": false },
+    { "name": "storage", "aliases": [], "capability": "cookies", "usage": "surf storage [--session-storage] | storage set|rm|clear ...", "summary": "localStorage or sessionStorage of the current origin", "local": false }
+  ]
+}

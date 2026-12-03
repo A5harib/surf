@@ -1,0 +1,15 @@
+{
+  "group": "gate",
+  "valueFlags": ["level", "note", "token", "reason", "secret-file", "ttl", "gate-id"],
+  "commands": [
+    {
+      "name": "gate",
+      "aliases": ["approve"],
+      "capability": "act",
+      "usage": "surf gate request <cmd> [target] [--level confirm|human] [--note \"...\"] [--ttl s] | list | approve <id> [--token <tok>] [--secret-file <path>] | reject <id> [--reason \"...\"] | set-pin --secret-file <path>",
+      "summary": "two-level chat approval gate (confirm token round-trip or unforgeable human approval) with cropped visual preview card",
+      "local": false,
+      "noBrowser": true
+    }
+  ]
+}

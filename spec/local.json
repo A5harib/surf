@@ -1,0 +1,12 @@
+{
+  "group": "local",
+  "valueFlags": ["profile", "session", "agent"],
+  "commands": [
+    { "name": "help", "aliases": [], "capability": "read", "usage": "surf help", "summary": "print the command reference", "local": true },
+    { "name": "batch", "aliases": [], "capability": "read", "usage": "surf batch \"open x.com ;; snap\"", "summary": "many commands in one call (or lines on stdin); each keeps its own capability", "local": true },
+    { "name": "profile", "aliases": ["profiles"], "capability": "admin", "usage": "surf profile [list] | use <name> | new <name> [--from <name>] | rename <a> <b> | rm <name> --yes | path [name]", "summary": "Chrome-style profiles, each its own browser and logins", "local": true },
+    { "name": "mcp", "aliases": [], "capability": "admin", "usage": "surf mcp", "summary": "MCP server over stdio", "local": true },
+    { "name": "setup", "aliases": [], "capability": "admin", "usage": "surf setup", "summary": "write surf instructions into every installed agent's global config", "local": true },
+    { "name": "do", "aliases": [], "capability": "admin", "usage": "surf do \"<task>\" [--agent claude|gemini|codex|opencode]", "summary": "hand a task to an installed agent CLI", "local": true }
+  ]
+}

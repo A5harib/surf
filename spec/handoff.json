@@ -1,0 +1,13 @@
+{
+  "group": "handoff",
+  "valueFlags": [],
+  "commands": [
+    { "name": "show", "aliases": ["headed"], "capability": "admin", "usage": "surf show", "summary": "visible window on the surf profile, to sign in", "local": false, "noBrowser": true },
+    { "name": "hide", "aliases": ["headless"], "capability": "admin", "usage": "surf hide", "summary": "back to headless", "local": false, "noBrowser": true },
+    { "name": "handoff", "aliases": [], "capability": "act", "usage": "surf handoff [message] [--url glob] [--text s] [--gone target] [--timeout s] [--window] [--url-only] [--no-notify]", "summary": "a person does one step in a live view of the tab, you wait; --url-only gives a link instead of a window", "local": false },
+    { "name": "fedcm", "aliases": [], "capability": "submit", "usage": "surf fedcm [n|dismiss|continue]", "summary": "answer a browser \"Sign in with Google\" (FedCM) account chooser", "local": false },
+    { "name": "status", "aliases": [], "capability": "read", "usage": "surf status", "summary": "browser mode, tabs, pids and paths", "local": false, "noBrowser": true },
+    { "name": "stop", "aliases": [], "capability": "admin", "usage": "surf stop", "summary": "stop the browser and the daemon", "local": false, "noBrowser": true },
+    { "name": "done", "aliases": [], "capability": "act", "usage": "surf done [--keep]", "summary": "close your tabs and stop headless Chrome if nobody else needs it", "local": false, "daemon": true }
+  ]
+}

@@ -5,12 +5,50 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DAEMON, NAME_RE, parse, splitBatch, resolve, profileHome, readState, healthy, call, agentName } from '../src/client.js';
+import { DAEMON, NAME_RE, VALUE_FLAGS, parse, splitBatch, resolve, profileHome, readState, healthy, call, agentName } from '../src/client.js';
 
 export { parse };
 
 // Run as a sibling script with the raw argv, no daemon involved.
 const LOCAL = { mcp: 'mcp.js', setup: 'agents.js', do: 'agents.js', profile: 'profiles.js', profiles: 'profiles.js' };
+
+// Index of the first positional command word in raw argv, skipping leading flags and their values.
+// Fixes `surf --profile mcp mcp` where raw.indexOf('mcp') would match the --profile value instead.
+export function findCmdIndex(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') return i + 1 < argv.length ? i + 1 : -1;
+    if (a.startsWith('--') && a.length > 2) {
+      if (a.includes('=')) continue;
+      if (VALUE_FLAGS.has(a.slice(2)) && i + 1 < argv.length && !argv[i + 1].startsWith('--')) i++;
+      continue;
+    }
+    return i;
+  }
+  return -1;
+}
+
+export function localArgv(cmd, raw) {
+  const idx = findCmdIndex(raw);
+  const rest = idx >= 0 ? raw.slice(idx + 1) : [];
+  return LOCAL[cmd] === 'agents.js' ? [cmd, ...rest] : rest;
+}
+
+export function resolveEvalInput(cmd, args, flags, readStdin = () => fs.readFileSync(0, 'utf8')) {
+  if (cmd !== 'eval' && cmd !== 'js') return args;
+  if (flags.file !== undefined) {
+    const filePath = typeof flags.file === 'string' ? flags.file : args.shift();
+    if (!filePath) throw new Error('missing file path for --file. Example: surf eval --file script.js');
+    delete flags.file;
+    const abs = path.resolve(filePath);
+    if (!fs.existsSync(abs)) throw new Error(`eval --file not found: ${abs}`);
+    return [fs.readFileSync(abs, 'utf8')];
+  }
+  if (args.length === 1 && args[0] === '-') {
+    return [readStdin()];
+  }
+  return args;
+}
 
 // In a batch each result is labelled with its command, so `ok` lines can be told apart.
 function label(c) {
@@ -59,9 +97,7 @@ async function main() {
   if (LOCAL[cmd]) {
     const script = path.join(path.dirname(DAEMON), LOCAL[cmd]);
     if (!fs.existsSync(script)) throw new Error(`${script} not found`);
-    const raw = process.argv.slice(2);
-    const rest = raw.slice(raw.indexOf(cmd) + 1);
-    const argv = LOCAL[cmd] === 'agents.js' ? [cmd, ...rest] : rest;
+    const argv = localArgv(cmd, process.argv.slice(2));
     // Keep SURF_HOME as the base dir (profiles live under it); pass an explicit --profile down by name.
     const env = pick ? { ...process.env, SURF_PROFILE: paths.name, SURF_SESSION: '' } : process.env;
     const child = spawn(process.execPath, [script, ...argv], { stdio: 'inherit', env });
@@ -92,7 +128,10 @@ async function main() {
     const text = args.length ? args.join(' ') : fs.readFileSync(0, 'utf8');
     cmds = splitBatch(text);
     if (flags.continue) cmds.forEach((c) => (c.flags.continue = true));
-  } else cmds = [{ cmd, args, flags }];
+  } else {
+    const finalArgs = resolveEvalInput(cmd, args, flags);
+    cmds = [{ cmd, args: finalArgs, flags }];
+  }
 
   const results = await call(paths, cmds, agent);
   print(results, flags.json, cmds);

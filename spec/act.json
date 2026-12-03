@@ -1,0 +1,20 @@
+{
+  "group": "act",
+  "valueFlags": ["button", "delay", "secret-file"],
+  "commands": [
+    { "name": "click", "aliases": ["dblclick", "rightclick"], "capability": "act", "usage": "surf click <target> [--double] [--button right]", "summary": "click a ref or selector; dblclick and rightclick set the flag", "local": false },
+    { "name": "clickxy", "aliases": [], "capability": "act", "usage": "surf clickxy <x> <y> [--scale s] [--double] [--button right]", "summary": "click a point on a screenshot", "local": false },
+    { "name": "at", "aliases": [], "capability": "read", "usage": "surf at <x> <y> [--scale s]", "summary": "identify the element at a point on a screenshot", "local": false },
+    { "name": "fill", "aliases": [], "capability": "act", "usage": "surf fill <target> <text> [--enter] | surf fill <target> --secret-file <path> [--delete-after]", "summary": "replace text: input, textarea, select, editor; --secret-file reads a password from a file and never echoes it", "local": false },
+    { "name": "type", "aliases": [], "capability": "act", "usage": "surf type [@ref] <text> [--into] [--clear] [--enter] [--delay ms] | surf type [@ref] --secret-file <path> [--delete-after]", "summary": "append at the cursor", "local": false },
+    { "name": "press", "aliases": ["key"], "capability": "submit", "usage": "surf press <key> [target]", "summary": "press a key: Enter, Tab, Control+a, ArrowDown", "local": false },
+    { "name": "select", "aliases": [], "capability": "act", "usage": "surf select <target> <option...>", "summary": "native select or custom dropdown, by label or value", "local": false },
+    { "name": "check", "aliases": [], "capability": "act", "usage": "surf check <target>", "summary": "tick a checkbox or radio", "local": false },
+    { "name": "uncheck", "aliases": [], "capability": "act", "usage": "surf uncheck <target>", "summary": "untick a checkbox", "local": false },
+    { "name": "hover", "aliases": [], "capability": "act", "usage": "surf hover <target>", "summary": "move the mouse over an element", "local": false },
+    { "name": "focus", "aliases": [], "capability": "act", "usage": "surf focus <target>", "summary": "focus an element", "local": false },
+    { "name": "drag", "aliases": [], "capability": "act", "usage": "surf drag <from> <to>", "summary": "drag one element onto another with real mouse moves", "local": false },
+    { "name": "upload", "aliases": [], "capability": "upload", "usage": "surf upload <target> <file...>", "summary": "set files on a file input or the chooser a button opens", "local": false },
+    { "name": "scroll", "aliases": [], "capability": "act", "usage": "surf scroll [target] [down|up|left|right|top|bottom] [px]", "summary": "scroll the page or a panel; says when the end is reached", "local": false }
+  ]
+}

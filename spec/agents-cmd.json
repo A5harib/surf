@@ -1,0 +1,24 @@
+{
+  "group": "agents-cmd",
+  "valueFlags": [],
+  "commands": [
+    {
+      "name": "agents",
+      "aliases": [],
+      "capability": "read",
+      "usage": "surf agents",
+      "summary": "list active agents, running commands, tab counts and domain cooldowns",
+      "local": false,
+      "noBrowser": true
+    },
+    {
+      "name": "kill-agent",
+      "aliases": [],
+      "capability": "admin",
+      "usage": "surf kill-agent <id>",
+      "summary": "abort a stuck agent command and close its tabs",
+      "local": false,
+      "noBrowser": true
+    }
+  ]
+}

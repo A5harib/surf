@@ -1,0 +1,7 @@
+{
+  "group": "sync",
+  "valueFlags": ["backend", "table", "dir", "passphrase", "ttl"],
+  "commands": [
+    { "name": "sync", "aliases": [], "capability": "cookies", "usage": "surf sync push [--force] | pull [--force] | status | setup [--backend supabase|local|http] [--url U] [--key K] [--dir D] [--table T] [--passphrase P] [--ttl S] [--base]", "summary": "encrypted cookie and localStorage sync between machines (Supabase, a folder or HTTP); status and setup never launch Chrome", "local": false, "noBrowser": true }
+  ]
+}

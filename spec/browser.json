@@ -1,0 +1,28 @@
+{
+  "group": "browser",
+  "valueFlags": ["type", "status", "body", "body-file", "header", "headers", "method", "data", "domain", "path", "expires", "samesite", "accuracy", "origin"],
+  "commands": [
+    { "name": "fast", "aliases": [], "capability": "admin", "usage": "surf fast [off|lite|text]", "summary": "block ads, trackers, fonts (lite) and images (text)", "local": false },
+    { "name": "ext", "aliases": ["extension", "extensions"], "capability": "admin", "usage": "surf ext [add|new|call|open|solo|rm|reload] ...", "summary": "this profile's extensions in the agent's Chrome", "local": false, "noBrowser": true },
+    { "name": "route", "aliases": [], "capability": "net", "usage": "surf route <url-glob> [--status N] [--body text | --body-file path] [--type mime] [--header \"K: v\"] [--headers json] [--method M] [--abort]", "summary": "mock or block requests", "local": false },
+    { "name": "routes", "aliases": [], "capability": "net", "usage": "surf routes", "summary": "list active routes", "local": false },
+    { "name": "unroute", "aliases": [], "capability": "net", "usage": "surf unroute [pattern|id]", "summary": "remove one route, or all of them", "local": false },
+    { "name": "body", "aliases": [], "capability": "net", "usage": "surf body <part of the url> [--max N]", "summary": "response body of a recent request", "local": false },
+    { "name": "har", "aliases": [], "capability": "net", "usage": "surf har start | har stop <file.har>", "summary": "record traffic to a HAR 1.2 file", "local": false },
+    { "name": "request", "aliases": [], "capability": "net", "usage": "surf request [GET|POST|PUT|PATCH|DELETE] <url> [--data body] [--header \"Name: value\"]", "summary": "HTTP call that shares the browser's cookies", "local": false },
+    { "name": "state", "aliases": [], "capability": "cookies", "usage": "surf state save <file.json> [--all] [--session-storage] | state load <file.json>", "summary": "save or load cookies plus localStorage", "local": false },
+    { "name": "cookie-set", "aliases": [], "capability": "cookies", "usage": "surf cookie-set <name> <value> [--url u | --domain d] [--path /] [--expires 30d] [--httponly] [--secure] [--samesite Lax]", "summary": "write one cookie", "local": false },
+    { "name": "cookie-rm", "aliases": [], "capability": "cookies", "usage": "surf cookie-rm <name> [--domain d]", "summary": "delete cookies by name", "local": false },
+    { "name": "storage-set", "aliases": [], "capability": "cookies", "usage": "surf storage-set <key> <value> [--session-storage]", "summary": "write one localStorage or sessionStorage key", "local": false },
+    { "name": "storage-rm", "aliases": [], "capability": "cookies", "usage": "surf storage-rm <key> [--session-storage]", "summary": "delete one storage key", "local": false },
+    { "name": "storage-clear", "aliases": [], "capability": "cookies", "usage": "surf storage-clear [--session-storage]", "summary": "clear the current origin's storage", "local": false },
+    { "name": "device", "aliases": [], "capability": "act", "usage": "surf device <name> [--landscape] | device off | device", "summary": "emulate a device preset, or list them", "local": false },
+    { "name": "geolocation", "aliases": ["geo"], "capability": "act", "usage": "surf geolocation <lat> <lon> [--accuracy m] | geolocation off", "summary": "fake the position", "local": false },
+    { "name": "permissions", "aliases": [], "capability": "act", "usage": "surf permissions grant <name...> [--origin url] | permissions clear [name...]", "summary": "grant or clear browser permissions", "local": false },
+    { "name": "timezone", "aliases": [], "capability": "act", "usage": "surf timezone <IANA> | timezone off", "summary": "override the timezone", "local": false },
+    { "name": "locale", "aliases": [], "capability": "act", "usage": "surf locale <tag> | locale off", "summary": "override the locale and Accept-Language", "local": false },
+    { "name": "offline", "aliases": [], "capability": "act", "usage": "surf offline on|off", "summary": "cut or restore the network", "local": false },
+    { "name": "media", "aliases": [], "capability": "act", "usage": "surf media dark|light|reduced-motion|print|screen ... | media off", "summary": "emulate CSS media features", "local": false },
+    { "name": "emulate", "aliases": [], "capability": "act", "usage": "surf emulate | emulate off", "summary": "show active emulation, or undo all of it", "local": false }
+  ]
+}

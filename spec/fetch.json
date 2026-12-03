@@ -1,0 +1,7 @@
+{
+  "group": "fetch",
+  "valueFlags": [],
+  "commands": [
+    { "name": "fetch", "aliases": [], "capability": "net", "usage": "surf fetch <url> [--method GET|POST|PUT|PATCH|DELETE] [--json] [--header \"k: v\" | --headers json] [--body text | --body-file path] [--timeout ms] [--raw] [--force] [--max N] [--out file] | fetch --ledger [clear <domain>]", "summary": "HTTP call made by the tab itself (its cookies, TLS, CSRF and app headers), paced by the shared cooldown ledger", "local": false }
+  ]
+}

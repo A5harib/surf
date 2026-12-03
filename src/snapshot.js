@@ -883,7 +883,7 @@ function engineOpts(opts) {
     viewport: flag(opts.viewport),
     urls: flag(opts.urls),
     hrefs: opts.hrefs === false || opts.hrefs === 'false' ? false : undefined,
-    scoped: !!opts.selector,
+    scoped: !!(opts.selector || opts.within),
   };
 }
 
@@ -942,7 +942,10 @@ const kfmt = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
 
 async function build(page, opts) {
   const o = engineOpts(opts);
-  const root = await rootFor(page, opts.selector);
+  const grep = grepOf(opts.grep);
+  // A grep reads the whole page (chrome unfolded, a large budget), then cuts to --max after filtering.
+  if (grep) { o.max = Math.max(o.max || 0, 200000); o.scoped = true; }
+  const { root, note } = await scopeFor(page, opts);
   const frame = root ? (await root.ownerFrame()) || page.mainFrame() : page.mainFrame();
   const res = await frameLines(page, frame, { ...o, mode: 'snap', head: frame === page.mainFrame() }, root, { frames: 0 }, 0);
   if (root) await root.dispose();
@@ -953,16 +956,78 @@ async function build(page, opts) {
     if (above.c || above.r) body.unshift(`… above: ~${kfmt(above.c)} chars, ${above.r} refs (scroll up)`);
     if (below.c || below.r) body.push(`… below: ~${kfmt(below.c)} chars, ${below.r} refs (scroll down)`);
   }
+  if (grep) return head.concat(note ? [note] : [], grepLines(body, grep, opts)).join('\n');
   const max = o.max || 15000;
   let size = 0, cut = res.truncated, keep = body.length;
   for (let i = 0; i < body.length; i++) { size += body[i].length + 1; if (size > max) { keep = i; cut = true; break; } }
   const outLines = body.slice(0, keep);
   if (res.shortened) outLines.unshift('(page is long: lines shortened to fit; use "surf text" to read prose)');
   if (cut) outLines.push(`… truncated at ${max} chars. Use "surf snap --max N", "surf snap <selector>" or "surf snap --viewport" to narrow.`);
-  return head.concat(outLines).join('\n');
+  return head.concat(note ? [note] : [], outLines).join('\n');
 }
 
-const keyOf = (opts) => JSON.stringify([opts.selector || '', flag(opts.interactive), flag(opts.viewport), flag(opts.urls), opts.max || '']);
+// --within <target>: like a selector, but a target that is not on the page falls back to the body with a note
+// ("main" on a page with no <main> still gives a snapshot instead of an error). A plain selector keeps failing loudly.
+async function scopeFor(page, opts) {
+  const within = typeof opts.within === 'string' && opts.within.trim() ? opts.within.trim() : '';
+  if (!within || opts.selector) return { root: await rootFor(page, opts.selector), note: '' };
+  try { return { root: await rootFor(page, within), note: '' }; } catch (e) {
+    if (REF.test(within)) throw e; // a stale ref is a real mistake, say so
+    // "main" also matches role=main before giving up.
+    const alt = /^main$/i.test(within) ? await rootFor(page, '[role=main]').catch(() => null) : null;
+    if (alt) return { root: alt, note: '' };
+    return { root: await rootFor(page, 'body').catch(() => null), note: `note: "${within}" not found, snapped body` };
+  }
+}
+
+// --grep word | /regex/flags -> a line test. Plain words match case-insensitively as a substring.
+function grepOf(g) {
+  if (g === undefined || g === null || g === true || g === false || String(g) === '') return null;
+  const src = String(g);
+  const m = /^\/(.+)\/([a-z]*)$/.exec(src);
+  if (m) {
+    let re;
+    try { re = new RegExp(m[1], m[2].includes('i') ? m[2].replace(/g/g, '') : m[2].replace(/g/g, '') + 'i'); } catch (e) { throw new Error(`invalid --grep regex ${src}: ${e.message}`); }
+    return { src, test: (l) => re.test(l) };
+  }
+  const q = src.toLowerCase();
+  return { src, test: (l) => l.toLowerCase().includes(q) };
+}
+
+// Keep the lines that match plus their context: every enclosing line (less indented, such as [main] or [form Login])
+// and the nearest heading above. Gaps between kept runs print as "…".
+function grepLines(body, grep, opts) {
+  const ind = (l) => l.match(/^ */)[0].length;
+  const isHead = (l) => /^\s*(#{1,6} |\[h[1-6]\])/.test(l);
+  const hits = [];
+  body.forEach((l, i) => { if (l.trim() && grep.test(l)) hits.push(i); });
+  if (!hits.length) return [`no lines match "${grep.src}" (${body.filter((l) => l.trim()).length} lines). Try a shorter word, a /regex/, or "surf find".`];
+  const keep = new Set();
+  for (const i of hits) {
+    keep.add(i);
+    let need = ind(body[i]), heading = isHead(body[i]);
+    for (let j = i - 1; j >= 0 && (need > 0 || !heading); j--) {
+      const l = body[j];
+      if (!l.trim()) continue;
+      const d = ind(l);
+      if (d < need) { keep.add(j); need = d; if (isHead(l)) heading = true; continue; }
+      if (!heading && isHead(l)) { keep.add(j); heading = true; }
+    }
+  }
+  const max = opts.max ? Number(opts.max) : 15000;
+  const out = [`(grep "${grep.src}": ${hits.length} matching line${hits.length === 1 ? '' : 's'})`];
+  let prev = -2, size = 0;
+  for (const i of [...keep].sort((a, b) => a - b)) {
+    if (prev >= 0 && i !== prev + 1) out.push('…');
+    size += body[i].length + 1;
+    if (size > max) { out.push(`… truncated at ${max} chars. Narrow the --grep pattern or add --within <selector>.`); break; }
+    out.push(body[i]);
+    prev = i;
+  }
+  return out;
+}
+
+const keyOf = (opts) => JSON.stringify([opts.selector || opts.within || '', flag(opts.interactive), flag(opts.viewport), flag(opts.urls), opts.max || '', opts.grep || '']);
 
 export async function snapshot(page, opts = {}) {
   const text = await build(page, opts);

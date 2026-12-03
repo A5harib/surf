@@ -4,39 +4,5 @@ client/target/
 .claude/worktrees/
 test/stealth/out/
 
-# surf profiles live in home/. Only the a5harib profile is committed; per-run daemon state stays out.
-home/*
-!home/profiles/
-home/profiles/*
-!home/profiles/a5harib/
-# Of the Chrome data, keep only logins, cookies, sessions and passwords. Caches and extensions rebuild or reinstall.
-# Local State holds the key that decrypts cookies and passwords.
-home/profiles/a5harib/profile/*
-!home/profiles/a5harib/profile/Local State
-!home/profiles/a5harib/profile/Default/
-home/profiles/a5harib/profile/Default/*
-!home/profiles/a5harib/profile/Default/Cookies
-!home/profiles/a5harib/profile/Default/Cookies-journal
-!home/profiles/a5harib/profile/Default/Network/
-!home/profiles/a5harib/profile/Default/Login Data
-!home/profiles/a5harib/profile/Default/Login Data-journal
-!home/profiles/a5harib/profile/Default/Login Data For Account
-!home/profiles/a5harib/profile/Default/Login Data For Account-journal
-!home/profiles/a5harib/profile/Default/Web Data
-!home/profiles/a5harib/profile/Default/Web Data-journal
-!home/profiles/a5harib/profile/Default/Account Web Data
-!home/profiles/a5harib/profile/Default/Account Web Data-journal
-!home/profiles/a5harib/profile/Default/Accounts/
-!home/profiles/a5harib/profile/Default/Sync Data/
-!home/profiles/a5harib/profile/Default/Preferences
-!home/profiles/a5harib/profile/Default/Secure Preferences
-!home/profiles/a5harib/profile/Default/Local Storage/
-!home/profiles/a5harib/profile/Default/Session Storage/
-!home/profiles/a5harib/profile/Default/Sessions/
-!home/profiles/a5harib/profile/Default/IndexedDB/
-home/profiles/a5harib/profile/Default/Network/Network Persistent State*
-home/**/daemon.json
-home/**/daemon.lock
-home/**/chrome.json
-home/**/lockfile
-home/**/shots/
+# Browser profiles, cookies, logins, sync credentials, and per-run daemon state stay local and NEVER enter git.
+home/

@@ -1,0 +1,10 @@
+{
+  "group": "shot",
+  "valueFlags": ["el", "scale", "max-height", "quality", "hide"],
+  "commands": [
+    { "name": "screenshot", "aliases": ["shot", "ss"], "capability": "read", "usage": "surf screenshot [file] [--full] [--no-scroll] [--max-height N] [--el target] [--hide \"sel, sel\"] [--keep-overlays] [--scale 0.5] [--jpeg] [--quality N]", "summary": "capture the viewport, the full page (lazy content scrolled in first) or one element; --hide removes overlays from the picture", "local": false },
+    { "name": "marks", "aliases": [], "capability": "read", "usage": "surf marks [file] [--full] [--scale 0.5] [--jpeg]", "summary": "screenshot with @ref boxes drawn on it", "local": false },
+    { "name": "pdf", "aliases": [], "capability": "read", "usage": "surf pdf [file]", "summary": "page as PDF (headless only)", "local": false },
+    { "name": "viewport", "aliases": [], "capability": "act", "usage": "surf viewport <w> <h> | mobile | tablet | desktop", "summary": "print or set the viewport size", "local": false }
+  ]
+}

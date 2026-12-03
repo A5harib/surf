@@ -1,0 +1,15 @@
+{
+  "group": "doctor",
+  "valueFlags": [],
+  "commands": [
+    {
+      "name": "doctor",
+      "aliases": [],
+      "capability": "read",
+      "usage": "surf doctor [--json] [--fix]",
+      "summary": "diagnose daemon, Chrome, profile disk, git leaks, environment, cooldowns and recent failure bundles",
+      "local": false,
+      "noBrowser": true
+    }
+  ]
+}

@@ -114,13 +114,21 @@ EXTENSIONS (per profile, in the agent's Chrome)
   Chrome restarts once (tabs kept) the first time. With any extension on the list, synced
   Chrome-store extensions also run in the agent's Chrome unless "ext solo" is on. surf show
   does not load these.
-  Use --profile <name> to pick the profile: surf --profile a5harib ext add <source>
+  Use --profile <name> to pick the profile: surf --profile work ext add <source>
 
-PROFILES (each is a separate Chrome with its own logins; several can run at once)
+PROFILES, SYNC & AUTH
   surf profile                     list profiles, * marks the one in use
-  surf profile use <name>          make it the default for every call
-  surf profile new <name> [--from <name>]   create, optionally copying logins
+  surf profile use <name>          make it the default for every call (or put profile=<name> in .surf)
+  surf profile new <name> [--from <name>] [--owner <u>] [--tags a,b]
+  surf profile info|policy|token [name]   inspect policy or mint a scoped agent token
   surf profile rename <a> <b> | rm <name> --yes | path [name]
+  surf sync push|pull|status|setup encrypted CDP cookie+localStorage sync (auto-pulls on start, auto-pushes on done)
+  surf auth status [--verify] | qr | login <site> | restore   chat-native session health, QR crop & login wizard
+  surf fetch <url> [--json] [--method M] [--header k=v] [--body s]   in-tab authenticated fetch + shared cooldowns
+  surf list <sel> [--attr href,src] | has <text|sel>   structured list extraction and exit-0/1 presence check
+  surf gate request|list|approve|reject|set-pin        two-level chat approval gates with cropped preview cards
+  surf run <file.surf> [--var k=v]                     deterministic script runner with expect assertions
+  surf agents | kill-agent <id> | doctor               inspect/reset active agents and diagnose setup issues
   --profile <name>                 on any command, use that profile once
 
 SETUP AND AGENTS

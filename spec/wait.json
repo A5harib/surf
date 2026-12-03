@@ -1,0 +1,8 @@
+{
+  "group": "wait",
+  "valueFlags": ["url", "text", "gone", "load"],
+  "commands": [
+    { "name": "wait", "aliases": [], "capability": "read", "usage": "surf wait <ms|target> | --change [--fresh] | --text \"...\" | --url \"**/x\" | --load [networkidle] | --gone <target> | --idle | --fn \"<js>\"", "summary": "wait for the page to change, or for time, an element, text, a url, a load state, quiet network or a JS condition", "local": false },
+    { "name": "dialog", "aliases": [], "capability": "act", "usage": "surf dialog accept|dismiss|reset [text] [--keep]", "summary": "answer the next confirm or prompt", "local": false, "noBrowser": true }
+  ]
+}

@@ -17,8 +17,16 @@
 //   netHook(page)        record responses from the first request of every page
 //   netReady()           resolves once routes are installed on every known page
 //   reapplyNet(context)  rebind after Chrome relaunched
+//
+// Also exported: installDocumentDomainGuard(ctx, rules), which checks top-level document navigations
+// (typed URLs, clicks, redirects, location changes) against domain allow/deny rules and the shared
+// cooldown ledger (src/ledger.js). It pauses only main-frame documents, so it costs nothing per subresource.
 import fs from 'node:fs';
 import path from 'node:path';
+
+// Defined here, not imported: import() resolves paths against the file it is written in.
+const optional = (f) => import(f).catch(() => ({}));
+const ledger = await optional('./ledger.js');
 
 const RING = 300;          // recorded responses per page
 const BODY_MAX = 4000;     // default characters of body printed
@@ -62,6 +70,7 @@ export function takeValues(args, f, names, min = 0) {
 function realCtx(s) {
   const root = s.root || s;
   st.root = root;
+  ledger.trackSession?.(root); // lets captcha.js map a page back to its agent
   return root.context;
 }
 
@@ -349,6 +358,102 @@ async function harEntry(e, bodies) {
     timings: { send: 0, wait, receive: e.tResp ? end - e.tResp : 0 },
     _resourceType: r.resourceType(),
   };
+}
+
+// ---- document domain guard ----------------------------------------------------------------------------------
+
+// installDocumentDomainGuard(ctx, { allowDomains, denyDomains, ledger, agentOf, check, onBlock, mode })
+//   allowDomains  [domain]  when non-empty, only these (and their subdomains) may load as a top-level page
+//   denyDomains   [domain]  never these (and their subdomains); deny wins over allow
+//   ledger        true      also refuse domains the shared ledger has cooling down for this page's agent
+//   agentOf       (page) => agent id, for the ledger check (default: the page's owner, if known)
+//   check         (url, page) => reason string to block, or falsy. Runs after the rules.
+//   onBlock       ({ url, domain, reason, page }) => void
+//   mode          'fail' (default): the navigation fails with net::ERR_BLOCKED_BY_CLIENT (an error page)
+//                 'stay': it fails with net::ERR_ABORTED, which Chrome drops silently: the tab stays put
+// -> { blocked: [{ url, domain, reason, t }], update(rules), remove() }
+// One guard per context: installing again updates the rules of the existing one.
+// Only http(s) top-level documents are checked. Frames, subresources and about:/data:/blob: pages pass.
+// Each page gets its own CDP session with a Fetch pattern on Document requests, separate from routes and
+// fast mode (Fetch interception is per session), so mocks and blocklists keep working unchanged.
+const GUARDS = new WeakMap(); // ctx -> guard
+
+const hostIn = (host, list) => list.some((d) => { d = String(d).toLowerCase().replace(/^\*\./, '').replace(/^\./, ''); return host === d || host.endsWith('.' + d); });
+
+export function guardVerdict(url, rules = {}) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const domain = ledger.domainOf ? ledger.domainOf(host) : host;
+  const deny = rules.denyDomains || [], allow = rules.allowDomains || [];
+  if (deny.length && hostIn(host, deny)) return { domain, reason: `blocked: ${host} is on the deny list` };
+  if (allow.length && !hostIn(host, allow)) return { domain, reason: `blocked: ${host} is not on the allow list (${allow.join(', ')})` };
+  return { domain, reason: null };
+}
+
+export async function installDocumentDomainGuard(ctx, rules = {}) {
+  if (!ctx) throw new Error('installDocumentDomainGuard needs a browser context');
+  const old = GUARDS.get(ctx);
+  if (old) { old.update(rules); return old; }
+  const g = { rules: { ...rules }, blocked: [], sessions: new Map(), removed: false };
+  const decide = async (url, page) => {
+    const v = guardVerdict(url, g.rules);
+    if (!v) return null;
+    if (v.reason) return v;
+    if (g.rules.ledger && ledger.checkDomain) {
+      const agent = g.rules.agentOf ? g.rules.agentOf(page) : ledger.agentOfPage?.(page) || '';
+      const r = ledger.checkDomain(v.domain, { kind: 'read', agent });
+      if (!r.ok) return { domain: v.domain, reason: r.reason };
+    }
+    if (g.rules.check) {
+      const why = await Promise.resolve(g.rules.check(url, page)).catch(() => null);
+      if (why) return { domain: v.domain, reason: String(why) };
+    }
+    return null;
+  };
+  const attach = async (page) => {
+    if (g.removed || page.isClosed() || g.sessions.has(page)) return;
+    const e = { cdp: null, main: null };
+    g.sessions.set(page, e);
+    page.once('close', () => g.sessions.delete(page));
+    try {
+      const cdp = await ctx.newCDPSession(page);
+      e.cdp = cdp;
+      const tree = await cdp.send('Page.getFrameTree').catch(() => null);
+      e.main = tree?.frameTree?.frame?.id || null;
+      cdp.on('Fetch.requestPaused', async (ev) => {
+        const go = () => cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+        try {
+          // The main frame's id is the page's; read it again if it was not known yet.
+          if (!e.main) e.main = (await cdp.send('Page.getFrameTree').catch(() => null))?.frameTree?.frame?.id || null;
+          if (g.removed || ev.resourceType !== 'Document' || (e.main && ev.frameId !== e.main)) return go();
+          const v = await decide(ev.request.url, page);
+          if (!v) return go();
+          const hit = { url: ev.request.url, domain: v.domain, reason: v.reason, t: Date.now() };
+          g.blocked.push(hit);
+          if (g.blocked.length > 100) g.blocked.shift();
+          try { g.rules.onBlock?.({ ...hit, page }); } catch {}
+          return cdp.send('Fetch.failRequest', { requestId: ev.requestId, errorReason: g.rules.mode === 'stay' ? 'Aborted' : 'BlockedByClient' }).catch(go);
+        } catch { return go(); }
+      });
+      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] });
+    } catch { g.sessions.delete(page); }
+  };
+  g.onPage = (p) => { attach(p).catch(() => {}); };
+  ctx.on('page', g.onPage);
+  await Promise.all(ctx.pages().map((p) => attach(p).catch(() => {})));
+  g.update = (r = {}) => { Object.assign(g.rules, r); };
+  g.remove = async () => {
+    g.removed = true;
+    try { ctx.off('page', g.onPage); } catch {}
+    GUARDS.delete(ctx);
+    await Promise.all([...g.sessions.values()].map(async (e) => { await e.cdp?.send('Fetch.disable').catch(() => {}); await e.cdp?.detach().catch(() => {}); }));
+    g.sessions.clear();
+  };
+  const api = { get blocked() { return g.blocked; }, get rules() { return g.rules; }, update: g.update, remove: g.remove };
+  GUARDS.set(ctx, api);
+  return api;
 }
 
 // ---- commands ----------------------------------------------------------------

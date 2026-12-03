@@ -115,3 +115,13 @@ export async function answer(page, arg) {
   if (/^FedCm\.selectAccount/.test(call[0])) return `chose account ${call[1].accountIndex + 1}: ${who(d.accounts[call[1].accountIndex])}`;
   return call[0] === 'FedCm.dismissDialog' ? 'dismissed' : 'continued';
 }
+
+// The open dialog on page as plain data, for chat-native sign-in (src/commands/login.js). Read-only: it neither
+// waits nor marks the dialog as told, so "surf fedcm" still shows it. null when no dialog is open.
+//   -> { type, title, accounts: [{ n, label, email }], line }   line: one chat line with the numbered accounts
+export function accountsOf(page) {
+  const d = STATE.get(page)?.dialog;
+  if (!d) return null;
+  const accounts = (d.accounts || []).map((a, i) => ({ n: i + 1, label: who(a), email: a.email || '' }));
+  return { type: d.dialogType, title: d.title || '', accounts, line: accounts.map((a) => `[${a.n}] ${a.label}`).join(' ') };
+}

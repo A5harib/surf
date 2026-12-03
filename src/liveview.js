@@ -7,6 +7,16 @@
 // Other agents keep working meanwhile, since the browser never leaves headless.
 //
 // One HTTP server on 127.0.0.1, a random token in the URL, server-sent events out, small POSTs in. No dependency.
+//
+// Viewer modes (viewerMode below):
+//   window  a small Chrome --app window opens on the person's desktop (the old default)
+//   url     no window: the URL goes to viewer.json, the daemon's SSE bus (handoff-ready) and a desktop
+//           notification, so a chat UI such as T3 Code can show or embed it. Default for agent sessions.
+//   none    tests: server and viewer.json only, no window, no notification
+//
+// Surf's own Chrome may never load the viewer. A prompt-injected agent that could drive the tab to the
+// viewer URL could press Done or type into the step meant for the person, so every request from surf's
+// browser context to a live viewer origin is aborted while the viewer is up.
 import { capture } from './shot.js';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -16,6 +26,66 @@ import { spawn, execFileSync } from 'node:child_process';
 import { findChrome } from './browser.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const optional = (f) => import(f).catch(() => ({}));
+const { emit } = await optional('./events.js');
+const fire = (type, data) => { try { emit?.(type, data); } catch {} };
+
+export const BLOCKED_MSG = 'blocked: surf browser cannot navigate to its own liveview origin';
+
+// Which viewer to use. --url-only and --window are the handoff's flags; SURF_VIEWER overrides the guess.
+// SURF_VIEWER=none (the test mode) always wins. The guess: a terminal a person is watching gets a window,
+// an agent or any non-TTY session gets a URL.
+export function viewerMode({ window: win = false, urlOnly = false, env = process.env, tty = process.stdout.isTTY } = {}) {
+  const v = String(env.SURF_VIEWER || '').toLowerCase();
+  if (v === 'none') return 'none';
+  if (urlOnly) return 'url';
+  if (win || v === 'window') return 'window';
+  if (v === 'url') return 'url';
+  if (!tty || env.SURF_AGENT || env.T3_CODE || env.CLAUDECODE) return 'url';
+  return 'window';
+}
+
+// Ports of the viewers running in this process. An origin is a viewer's when it is a loopback host on one of them.
+const ACTIVE_PORTS = new Set();
+export const activeOrigins = new Set();
+const loopback = (h) => h === 'localhost' || h.endsWith('.localhost') || /^127\.\d+\.\d+\.\d+$/.test(h) || h === '0.0.0.0'
+  || h === '[::1]' || h === '[::]' || /^\[::ffff:(7f[0-9a-f]{2}:[0-9a-f]{1,4}|127\.)/i.test(h);
+export function isLiveviewOrigin(url) {
+  if (!ACTIVE_PORTS.size) return false;
+  let u;
+  try { u = url instanceof URL ? url : new URL(String(url)); } catch { return false; }
+  if (!/^(https?|wss?):$/.test(u.protocol)) return false;
+  const port = u.port || (/^(https|wss):$/.test(u.protocol) ? '443' : '80');
+  return ACTIVE_PORTS.has(port) && loopback(u.hostname.toLowerCase());
+}
+
+// Desktop notification, fire and forget. Text goes in through env or argv, never into a script string.
+const clean = (t, n) => String(t ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
+export function notifyCommand(title, body, platform = process.platform) {
+  title = clean(title, 64) || 'surf';
+  body = clean(body, 240) || ' ';
+  if (platform === 'win32') {
+    const ps = 'Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; '
+      + '$n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; '
+      + '$n.ShowBalloonTip(10000, $env:SURF_NOTIFY_TITLE, $env:SURF_NOTIFY_BODY, [System.Windows.Forms.ToolTipIcon]::Info); '
+      + 'Start-Sleep -Seconds 10; $n.Dispose()';
+    return { cmd: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', ps], env: { SURF_NOTIFY_TITLE: title, SURF_NOTIFY_BODY: body } };
+  }
+  if (platform === 'darwin') return { cmd: 'osascript', args: ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', title, body], env: {} };
+  return { cmd: 'notify-send', args: ['--app-name=surf', '--', title, body], env: {} };
+}
+export function notifyEnabled({ notify = true, mode = 'url', env = process.env } = {}) {
+  return notify !== false && mode !== 'none' && env.SURF_NOTIFY !== '0' && !env.SURF_OFFSCREEN && String(env.SURF_VIEWER || '').toLowerCase() !== 'none';
+}
+export function notify(title, body) {
+  try {
+    const c = notifyCommand(title, body);
+    const p = spawn(c.cmd, c.args, { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, ...c.env } });
+    p.on('error', () => {});
+    p.unref();
+    return true;
+  } catch { return false; }
+}
 
 const PAGE = (msg, token, auto) => `<!doctype html><meta charset="utf-8"><title>surf needs you</title>
 <style>
@@ -65,9 +135,11 @@ v.focus();
 </script>`;
 
 // ctx: the Playwright context. pages(): the tabs to offer. first: the tab to show. home: where the viewer keeps its own profile.
-export async function start({ ctx, pages, first, msg, home, auto = false }) {
+// viewer: 'window' | 'url' | 'none' (default: viewerMode()). agent: the caller's id, for events. notify: false to stay quiet.
+export async function start({ ctx, pages, first, msg, home, auto = false, viewer, agent = null, notify: wantNotify = true }) {
+  const mode = ['window', 'url', 'none'].includes(viewer) ? viewer : viewerMode();
   const token = crypto.randomBytes(16).toString('hex');
-  const st = { done: false, closed: false, seen: false, clients: new Set(), last: null, page: null, cdp: null, lastGone: 0, inputs: 0 };
+  const st = { done: false, closed: false, seen: false, clients: new Set(), last: null, page: null, cdp: null, lastGone: 0, inputs: 0, blocked: 0, ended: false };
   const send = (obj) => { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const r of st.clients) { try { r.write(line); } catch {} } };
   const tabsMsg = async () => { const ps = pages(); return { tabs: await Promise.all(ps.map((p) => p.title().catch(() => ''))), cur: Math.max(0, ps.indexOf(st.page)) }; };
 
@@ -108,9 +180,15 @@ export async function start({ ctx, pages, first, msg, home, auto = false }) {
   }
 
   const body = (req) => new Promise((res) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > 1e6) req.destroy(); }); req.on('end', () => { try { res(JSON.parse(b || '{}')); } catch { res({}); } }); });
+  const HOST_OK = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+  let origin = null;
   const server = http.createServer(async (req, res) => {
+    if (!HOST_OK.test(req.headers.host || '')) { res.writeHead(403); return res.end(); }
     const u = new URL(req.url, 'http://x');
     if (u.searchParams.get('t') !== token) { res.writeHead(403); return res.end(); }
+    // Input only from the viewer page itself (or a client that sends no Origin, like curl): a page elsewhere that
+    // learned the token still cannot press Done.
+    if (req.method === 'POST' && req.headers.origin && req.headers.origin !== origin) { res.writeHead(403); return res.end(); }
     if (u.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(PAGE(msg, token, auto)); }
     if (u.pathname === '/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
@@ -131,12 +209,26 @@ export async function start({ ctx, pages, first, msg, home, auto = false }) {
     res.writeHead(204); res.end();
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}/?t=${token}`;
-  await show(first);
+  const port = String(server.address().port);
+  origin = `http://127.0.0.1:${port}`;
+  const url = `${origin}/?t=${token}`;
+
+  // The guard goes up before the URL is shown anywhere.
+  ACTIVE_PORTS.add(port); activeOrigins.add(origin);
+  const guardMatch = (u) => isLiveviewOrigin(u);
+  const guard = (route) => { st.blocked++; fire('liveview-blocked', { url: route.request().url(), agent, reason: BLOCKED_MSG }); return route.abort('blockedbyclient').catch(() => {}); };
+  let guarded = false;
+  try { await ctx.route(guardMatch, guard); guarded = true; } catch {}
+  const unguard = async () => {
+    ACTIVE_PORTS.delete(port); activeOrigins.delete(origin);
+    if (guarded) { guarded = false; await ctx.unroute(guardMatch, guard).catch(() => {}); }
+  };
+
+  try { await show(first); } catch (e) { await unguard(); server.close(); throw e; }
 
   // The window: Chrome in app mode on a profile of its own, so it never fights the agent's browser for a lock.
   let win = null;
-  if (process.env.SURF_VIEWER !== 'none') {
+  if (mode === 'window') {
     try {
       const dir = path.join(home, 'viewer');
       fs.mkdirSync(dir, { recursive: true });
@@ -146,24 +238,36 @@ export async function start({ ctx, pages, first, msg, home, auto = false }) {
       win.unref();
     } catch { win = null; }
   }
-  try { fs.writeFileSync(path.join(home, 'viewer.json'), JSON.stringify({ url, pid: win?.pid || null, t: Date.now() })); } catch {}
+  const vfile = path.join(home, 'viewer.json');
+  try { fs.mkdirSync(home, { recursive: true }); fs.writeFileSync(vfile, JSON.stringify({ url, origin, pid: win?.pid || null, msg, agent, mode, t: Date.now() })); } catch {}
+  fire('handoff-ready', { url, msg, agent, mode });
+  if (mode !== 'window' && notifyEnabled({ notify: wantNotify, mode })) notify('surf needs you', `${msg}\nOpen ${url}`);
 
   return {
-    url, state: st, show,
+    url, origin, mode, state: st, show,
+    get blocked() { return st.blocked; },
     // Another agent opening a tab takes the front, and a back tab stops painting. Cheap, so the handoff loop calls it every turn.
     front: () => st.cdp?.send('Page.bringToFront').catch(() => {}),
     // The window was open and has been gone for a moment (a reload reconnects within that moment).
-    get closed() { return st.closed || (st.seen && !st.clients.size && st.lastGone && Date.now() - st.lastGone > 1500); },
+    // In url mode a dropped stream proves nothing: a chat preview reloads, a person closes the tab and opens the
+    // link again. There only the page's own "closed" beacon, Done or the timeout end the step.
+    get closed() { return st.closed || (mode === 'window' && st.seen && !st.clients.size && st.lastGone && Date.now() - st.lastGone > 1500); },
     get done() { return st.done; },
     tabs: async () => send(await tabsMsg()),
-    async close(reason) {
-      send({ end: reason || 'Done.' });
+    // goodbye: the line the viewer shows. reason: why the step ended, for the handoff-done event.
+    async close(goodbye, reason) {
+      if (st.ended) return;
+      st.ended = true;
+      send({ end: goodbye || 'Done.' });
       await drop();
       await sleep(st.clients.size ? 1500 : 0); // let the window read the goodbye and close itself
       for (const r of st.clients) { try { r.end(); } catch {} }
       server.close(); server.closeAllConnections?.();
+      await unguard();
       if (win?.pid) { try { if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(win.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else process.kill(win.pid); } catch {} }
-      try { fs.unlinkSync(path.join(home, 'viewer.json')); } catch {}
+      // Another agent's handoff may have written its own viewer.json since; leave that one.
+      try { if (JSON.parse(fs.readFileSync(vfile, 'utf8')).url === url) fs.unlinkSync(vfile); } catch {}
+      fire('handoff-done', { reason: reason || (st.done ? 'done' : 'closed'), agent });
     },
   };
 }

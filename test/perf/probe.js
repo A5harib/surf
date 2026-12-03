@@ -137,7 +137,8 @@ async function settle(p, st, mark, quiet = 50, cap = 250) {
   }
 }
 // PROBE and BLOCKERS are lifted from the live source so the numbers are honest.
-const src = fs.readFileSync(path.join(ROOT, 'src', 'commands.js'), 'utf8');
+// act.js first: shared.js has a nested "const KIND = " inside BLOCKERS.
+const src = ['act.js', 'shared.js'].map((f) => fs.readFileSync(path.join(ROOT, 'src', 'commands', f), 'utf8')).join('\n');
 function lift(name) {
   const i = src.indexOf(`const ${name} = `), e = src.indexOf('\n};', i);
   return new Function('return ' + src.slice(i + `const ${name} = `.length, e + 3))();

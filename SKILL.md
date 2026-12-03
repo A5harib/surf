@@ -77,17 +77,12 @@ When your browsing task is finished, run `surf done` (with the same `--profile` 
 - Safety net if an agent forgets: idle agent tabs auto-close after **5 minutes** (`SURF_AGENT_IDLE_MINUTES`) and idle headless Chrome shuts down after **10 minutes** (`SURF_IDLE_MINUTES`, `0` disables).
 - Do not call `surf stop` unless the user explicitly asks; `surf done` is safe with concurrent agents and user windows.
 
-## Profiles
+## Profiles & Cross-Device Sync
 
-Each profile is a separate Chrome with its own logins. `surf profile` lists them.
-Use `--profile <name>` on a command to pick one (e.g. a second account). Do not run
-`surf profile use` unless the user asks: it changes the default for every agent.
+Each profile is a separate Chrome with its own logins, policies (`profile.json`), and daemon. `surf profile` lists them.
+Use `--profile <name>` on a command, or place a `.surf` file (`profile=<name>`) in a project directory so every command there uses the right profile automatically. Do not run `surf profile use` unless the user asks.
 
-Profiles live in this repo under `home/`, not `~/.surf`, so they travel with the
-repo. Only the `a5harib` profile is committed (its logins, cookies, sessions,
-passwords and extensions); the others stay local. On a new machine the cookies and
-passwords do not decrypt, so the logins come back through Chrome Sync plus one
-`surf show` per site. See `docs/new-machine.md`.
+Profiles stay local (default `%LOCALAPPDATA%\surf` or `~/.surf`, never committed to git). When `surf sync` is configured (e.g. Supabase DB via `sync.json` or `SURF_SYNC_*` env vars), `surf` automatically pulls encrypted cookies and `localStorage` on load and fast-pushes changes on `surf done`, `surf stop`, or when `surf show` closes. Run `surf sync status|push|pull` to check or sync manually.
 
 ## Extensions
 
