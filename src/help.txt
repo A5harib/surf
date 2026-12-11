@@ -30,7 +30,8 @@ ACT (each prints ok, navigated -> url, opened new tab N -> url, plus any dialog 
   surf fedcm [n|dismiss|continue]  answer a browser "Sign in with Google" (FedCM) account chooser
   surf eval <js>                   expression or statements ("return x"), prints JSON
 
-Action flags: --snap (snapshot after), --diff (only what changed), --timeout ms (default 5000).
+Action flags: --snap (snapshot after), --diff (only what changed), --timeout ms (default 5000),
+              --quiet (suppress "ok" output when nothing notable happened, reduces tokens).
 A click that is covered or off screen is retried: scroll, force, then a JS click (reported).
 Alerts and beforeunload are accepted, confirms too unless "dialog dismiss". Downloads go
 to <home>/downloads and the path is printed.
@@ -52,6 +53,10 @@ BROWSER
                                    done closes your tabs and stops headless Chrome if no other agent or window needs it
   surf tabs --all                  every tab with the agent that owns it
   surf batch "open x.com ;; snap"  many commands, one call (or pipe lines on stdin)
+  surf batch "fill @e1 a@b.co ;; click @e3" --snap-at-end
+                                   run commands quietly, return only the final snapshot (fewer tokens)
+  surf act "fill @e1 a@b.co ;; click @e3"
+                                   shorthand for batch --snap-at-end (token-efficient mode)
 
 SIGN-IN WALLS AND HANDOFF
   Boxes to tick (Cloudflare "Verify you are human", reCAPTCHA and hCaptcha "I'm not a robot"): surf

@@ -124,18 +124,47 @@ async function main() {
   }
 
   let cmds;
-  if (cmd === 'batch') {
+  let snapAtEnd = false;
+  // `surf act` is shorthand for `surf batch --snap-at-end`: runs actions quietly, returns final snapshot.
+  // This is the token-efficient mode similar to T3 Code's browser_run.
+  if (cmd === 'act') {
+    const text = args.length ? args.join(' ') : fs.readFileSync(0, 'utf8');
+    cmds = splitBatch(text);
+    cmds.forEach((c) => (c.flags.quiet = true));
+    if (flags.continue) cmds.forEach((c) => (c.flags.continue = true));
+    // Add snap at end unless --no-snap is passed
+    if (!flags['no-snap']) cmds.push({ cmd: 'snap', args: [], flags: {} });
+    snapAtEnd = true;
+  } else if (cmd === 'batch') {
     const text = args.length ? args.join(' ') : fs.readFileSync(0, 'utf8');
     cmds = splitBatch(text);
     if (flags.continue) cmds.forEach((c) => (c.flags.continue = true));
+    // --snap-at-end: run all commands quietly, snap at the end. Reduces token overhead.
+    if (flags['snap-at-end']) {
+      snapAtEnd = true;
+      cmds.forEach((c) => (c.flags.quiet = true));
+      cmds.push({ cmd: 'snap', args: [], flags: {} });
+    }
   } else {
     const finalArgs = resolveEvalInput(cmd, args, flags);
     cmds = [{ cmd, args: finalArgs, flags }];
   }
 
   const results = await call(paths, cmds, agent);
-  print(results, flags.json, cmds);
-  if (results.some((r) => !r.ok)) process.exitCode = 1;
+  // With --snap-at-end, only print the final snapshot (or errors).
+  if (snapAtEnd) {
+    const errors = results.filter((r) => !r.ok);
+    const snap = results[results.length - 1];
+    if (errors.length) {
+      print(errors, flags.json, cmds.slice(0, errors.length));
+      process.exitCode = 1;
+    } else {
+      print([snap], flags.json, [cmds[cmds.length - 1]]);
+    }
+  } else {
+    print(results, flags.json, cmds);
+    if (results.some((r) => !r.ok)) process.exitCode = 1;
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) {

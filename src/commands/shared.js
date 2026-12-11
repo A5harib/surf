@@ -435,8 +435,9 @@ const LATE = ([first, quiet, cap]) => new Promise((res) => {
 const snapOf = (page, f) => (f.diff && typeof snap.snapshotDiff === 'function' ? snap.snapshotDiff(page, f) : snap.snapshot(page, f));
 
 // Run an action, settle, and say what happened in one short block.
+// With --quiet, only return output when something notable happened (navigation, new tab, dialog, download).
 async function act(s, f, fn) {
- 
+  const quiet = !!f.quiet;
   let page = await s.page();
   const st = pst(page);
   const t0 = Date.now(), mark = st.navCount, docs = st.docLoads, before = page.url();
@@ -483,6 +484,8 @@ async function act(s, f, fn) {
 
   const head = [status, ...await eventLines(takeEvents(t0, s), s)].join('\n');
   const hint = await hintFor(page, s, page === origin && status.startsWith('ok') ? look : undefined);
+  // Quiet mode: only return output when something notable happened (not just "ok").
+  if (quiet && head === 'ok' && !hint && !(f.snap || f.diff)) return '';
   if (!(f.snap || f.diff)) return hint ? `${head}\n${hint}` : head;
   return (head === 'ok' ? '' : head + '\n') + await snapOf(page, f) + (hint ? `\n${hint}` : '');
 }

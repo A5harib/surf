@@ -1,6 +1,7 @@
 {
   "group": "act",
   "valueFlags": ["button", "delay", "secret-file"],
+  "boolFlags": ["quiet"],
   "commands": [
     { "name": "click", "aliases": ["dblclick", "rightclick"], "capability": "act", "usage": "surf click <target> [--double] [--button right]", "summary": "click a ref or selector; dblclick and rightclick set the flag", "local": false },
     { "name": "clickxy", "aliases": [], "capability": "act", "usage": "surf clickxy <x> <y> [--scale s] [--double] [--button right]", "summary": "click a point on a screenshot", "local": false },

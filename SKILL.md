@@ -23,7 +23,8 @@ is finished so your tabs close and unused headless Chrome shuts down cleanly.
 - Prefer `snap` over screenshots: far fewer tokens, and you get refs. Long article? `surf text`.
 - Looking for one thing? `surf find "sign in"` beats a full snapshot. All URLs: `surf links`.
 - Refs survive small changes. If one is gone, run `surf snap` again.
-- Known steps go in one call: `surf batch "fill @e1 a@b.co ;; fill @e2 pw ;; click @e3 --diff"`.
+- Known steps go in one call: `surf act "fill @e1 a@b.co ;; fill @e2 pw ;; click @e3"` (runs all
+  actions quietly, returns only the final snapshot). Or `surf batch` with `--snap-at-end` for the same.
 - Wait on conditions, not sleeps: `surf wait --text "Done"`, `--url "**/dashboard"`, `--gone @e4`.
 - Tabs count from 1: `surf tabs`, `surf tab 2`.
 - Dialogs are accepted for you and reported. Downloads are saved and their path printed.
@@ -115,9 +116,10 @@ the user's OK and Extensions sync off for that profile, or the switch-off reache
     surf fedcm [n|dismiss]   answer a "fedcm:" sign-in account chooser (Google One Tap)
     surf back | forward | reload | url | tabs | tab <n> | tab new [url] | tab close [n]
     surf show | hide | handoff [msg] | status | done [--keep]      surf profile [list|new|use]
-    surf batch "cmd ;; cmd"
+    surf batch "cmd ;; cmd"   surf act "cmd ;; cmd"  (act = batch --snap-at-end, fewer tokens)
 
 Target is a ref (`@e3`) or a selector: `"#id"`, `"text=Sign in"`, `'role=button[name="Sign in"]'`.
-Add `--json` for machine output, `--timeout ms` to change an action's wait (default 5000).
+Add `--json` for machine output, `--timeout ms` to change an action's wait (default 5000),
+`--quiet` to suppress "ok" output (reduces tokens).
 Full reference: `surf help`.
 <!-- surf:end -->
