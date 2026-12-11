@@ -2,6 +2,7 @@
   "group": "run",
   "valueFlags": ["var"],
   "commands": [
-    { "name": "run", "aliases": [], "capability": "act", "usage": "surf run <file.surf> [--var name=value] [name=value ...] [--dry-run] [--continue]", "summary": "run a .surf script: commands plus expect text|not|url|has|title lines that stop at the first drift", "local": false }
+    { "name": "run", "aliases": [], "capability": "act", "usage": "surf run <file.surf> [--var name=value] [name=value ...] [--dry-run] [--continue]", "summary": "run a .surf script: commands plus expect text|not|url|has|title lines that stop at the first drift", "local": false },
+    { "name": "act", "aliases": [], "capability": "read", "usage": "surf act \"cmd ;; cmd\" [--no-snap] [--continue] [--max N] [--diff] [--viewport] [--within sel]", "summary": "run known steps in one call; drops plain ok lines and ends with one snapshot (each step is policy-checked on its own)", "local": false }
   ]
 }

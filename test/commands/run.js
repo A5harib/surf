@@ -430,6 +430,40 @@ try {
     has(r.results[4].out, 'signed in as a@b.co');
   });
 
+  await test('act: same login flow in one reply, plain ok lines dropped, ends with a snapshot', async () => {
+    const steps = `open ${U('/login.html')} ;; fill #email a@b.co ;; fill #pw x ;; click "text=Sign in"`;
+    const out = must(await S(['act', steps], 'act (4 steps)'));
+    if (/^[23]\. /m.test(out)) throw new Error(`plain fills should be dropped: ${out.slice(0, 300)}`);
+    match(out, /^4\. navigated -> .*welcome\.html\?email=a%40b\.co/m);
+    has(out, 'signed in as a@b.co');
+    has(out, 'url: ');
+    const batch = await S(['batch', `${steps} ;; snap`]);
+    // What the CLI prints for a batch: one "[cmd arg] out" line per command (bin/surf.js label()).
+    const cmds = [...steps.split(' ;; '), 'snap'];
+    const batchLen = batch.results.map((x, i) => `[${cmds[i].split(' ').slice(0, 2).join(' ').slice(0, 45)}] ${x.out}`).join('\n').length;
+    lt(out.length, batchLen, 'act reply vs batch reply size');
+  });
+
+  await test('act: a failing step stops the run and names it; --continue keeps going and still snaps', async () => {
+    must(await S(['open', U('/login.html')]));
+    const e = errOf(await S(['act', 'fill #email a@b.co ;; click #nope --timeout 500 ;; fill #pw x']));
+    match(e, /step 2 \(click #nope.*failed/);
+    has(e, '1 of 3 steps ran');
+    const out = must(await S(['act', 'click #nope --timeout 500 ;; fill #pw y', '--continue']));
+    has(out, '1 of 2 steps failed');
+    has(out, 'url: ');
+    has(errOf(await S(['act', 'fill #email a ;; run x.surf'])), 'not allowed inside act');
+    has(errOf(await S(['act', 'frobnicate'])), 'unknown command');
+    eq(must(await S(['act', 'fill #email z@z.co', '--no-snap'])), 'ok (1 step)');
+  });
+
+  await test('--quiet: an action that only says ok prints nothing; navigation is still reported', async () => {
+    must(await S(['open', U('/login.html')]));
+    eq(must(await S(['fill', '#email', 'q@q.co', '--quiet'])), '');
+    must(await S(['fill', '#pw', 'x', '--quiet']));
+    match(must(await S(['click', 'text=Sign in', '--quiet'])), /^navigated -> /);
+  });
+
   await test('unknown command and fast/vision commands are wired', async () => {
     has(errOf(await S('frobnicate')), 'unknown command');
     must(await S(['open', U('/actions.html')]));
