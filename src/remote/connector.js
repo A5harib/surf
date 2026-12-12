@@ -78,8 +78,9 @@ export class Gate {
 
 // The address a request came from. Behind Tailscale Funnel or cloudflared every socket is loopback, and the
 // tunnel puts the caller's address in a header. Off the tunnel (tests), the socket address.
+// The last X-Forwarded-For entry is the one the tunnel added; anything before it came from the caller.
 export function addressOf(req) {
-  const h = req.headers['cf-connecting-ip'] || (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const h = req.headers['cf-connecting-ip'] || (req.headers['x-forwarded-for'] || '').split(',').at(-1).trim();
   return String(h || req.socket.remoteAddress || 'unknown').slice(0, 64);
 }
 
