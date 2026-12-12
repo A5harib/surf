@@ -9,6 +9,10 @@
 const $ = (id) => document.getElementById(id);
 const P = new URLSearchParams(location.search);
 const deviceId = P.get('device') || '', profile = P.get('profile') || 'default', takeoverParam = P.get('takeover') || '';
+// ?url= asks to open an address. Nothing loads until the person presses Open on the bar that shows it, so a
+// crafted link cannot drive the logged-in browser on its own. A takeover link ignores it.
+const openParam = takeoverParam ? null : P.get('url');
+let openWant = null;
 
 const stage = $('stage'), canvas = $('screen'), g = canvas.getContext('2d', { alpha: false });
 let ws = null, refreshTimer = null, retry = 0, ended = false, remoteTakeover = null, hello = null, browser = 'up';
@@ -63,6 +67,7 @@ async function connect() {
     clearInterval(refreshTimer);
     refreshTimer = setInterval(async () => { try { const n = await token(true); send({ t: 'auth', token: n.token }); } catch (e) { if (e.status === 401) location.reload(); } }, 45000);
     if (phoneLayout) sendLayout();
+    if (openWant) { send({ t: 'newtab', url: openWant }); openWant = null; }
   };
   ws.onmessage = (e) => (typeof e.data === 'string' ? onText(JSON.parse(e.data)) : onFrame(e.data));
   ws.onclose = (e) => {
@@ -341,6 +346,24 @@ $('tabsbtn').onclick = () => { drawTabs(); $('sheet').hidden = false; };
 $('closesheet').onclick = () => { $('sheet').hidden = true; };
 $('sheet').onclick = (e) => { if (e.target.id === 'sheet') $('sheet').hidden = true; };
 $('newtab').onclick = () => { const u = prompt('Open which address?', 'https://'); if (u !== null) { send({ t: 'newtab', url: u === 'https://' ? '' : u }); $('sheet').hidden = true; } };
+
+function dropOpenParam() {
+  const q = new URLSearchParams(location.search);
+  q.delete('url');
+  history.replaceState(null, '', location.pathname + '?' + q.toString());
+  $('openbar').hidden = true;
+}
+if (openParam !== null) {
+  const u = safeOpenUrl(openParam);
+  if (!u) { toast('That link\'s address was not opened. Only http and https addresses open here.', 6000); dropOpenParam(); }
+  else {
+    $('openhost').textContent = new URL(u).host;
+    $('openfull').textContent = u;
+    $('openbar').hidden = false;
+    $('opencancel').onclick = dropOpenParam;
+    $('opengo').onclick = () => { dropOpenParam(); if (ws && ws.readyState === 1) send({ t: 'newtab', url: u }); else openWant = u; };
+  }
+}
 
 if (!deviceId) cover('No computer chosen', '', [{ label: 'Dashboard', href: '/', primary: true }]);
 else connect();

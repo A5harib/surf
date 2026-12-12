@@ -10,6 +10,7 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 <script src="/common.js" defer></script>
+<script src="/openurl.js" defer></script>
 <script src="/live.js" defer></script>
 </head>
 <body class="live">
@@ -24,6 +25,11 @@
 <div class="banner" id="banner" hidden>
   <div class="grow"><div class="msg" id="tmsg"></div><div class="meta" id="tmeta"></div></div>
   <button class="btn primary" id="handback">Hand back</button>
+</div>
+<div class="banner" id="openbar" hidden>
+  <div class="grow"><div class="msg">Open <span id="openhost"></span>?</div><div class="meta" id="openfull"></div></div>
+  <button class="btn" id="opencancel">Cancel</button>
+  <button class="btn primary" id="opengo">Open</button>
 </div>
 <div id="stage">
   <canvas id="screen"></canvas>

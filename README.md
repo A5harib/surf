@@ -121,7 +121,7 @@ On the phone:
 2. The browser opens the pairing box. Type the code the computer printed.
 3. Under Notifications, press Turn on. On iPhone, add the site to the home screen first (Share, then Add to Home Screen) and turn notifications on from the installed app.
 
-The computer shows up as online, with each surf profile, its open tabs and what each agent is doing. Open live shows a profile's browser. Stop shuts that profile's browser down.
+The computer shows up as online, with each surf profile, its open tabs and what each agent is doing. Open live shows a profile's browser. Stop shuts that profile's browser down. A live link can carry an address, `live.html?device=<id>&profile=<name>&url=example.com`. The page shows the address with Open and Cancel, and loads nothing until you press Open. Only http and https addresses are allowed.
 
 Day to day:
 
