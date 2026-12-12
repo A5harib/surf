@@ -1,0 +1,12 @@
+{
+  "name": "surf-site",
+  "private": true,
+  "type": "module",
+  "description": "The surf site: sign-in, pairing, dashboard, takeovers and push. Static pages in public/, one function in api/, data in Convex.",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@clerk/backend": "^3.39.0",
+    "convex": "^1.51.2",
+    "web-push": "^3.6.7"
+  }
+}

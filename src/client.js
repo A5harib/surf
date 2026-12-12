@@ -15,7 +15,7 @@ export const DAEMON = path.join(path.dirname(fileURLToPath(import.meta.url)), 'd
 // A value flag only consumes the next word if that word is not itself a --flag,
 // so `wait --load --timeout 5` reads as load=true, timeout=5.
 // The list below is the fallback for a missing or broken spec dir (src/ copied without spec/).
-export const VALUE_FLAGS = SPEC_VALUE_FLAGS.size ? SPEC_VALUE_FLAGS : new Set(['accuracy', 'agent', 'attr', 'backend', 'body', 'body-file', 'button', 'data', 'delay', 'dir', 'domain', 'el', 'email', 'expires', 'file', 'filter', 'frame', 'gate-id', 'gone', 'grep', 'header', 'headers', 'hide', 'level', 'load', 'max', 'max-height', 'method', 'note', 'origin', 'otp', 'out', 'passphrase', 'path', 'profile', 'quality', 'reason', 'samesite', 'scale', 'secret-file', 'session', 'site', 'status', 'table', 'text', 'timeout', 'token', 'ttl', 'type', 'url', 'var', 'wait', 'within']);
+export const VALUE_FLAGS = SPEC_VALUE_FLAGS.size ? SPEC_VALUE_FLAGS : new Set(['accuracy', 'agent', 'attr', 'backend', 'body', 'body-file', 'button', 'data', 'delay', 'dir', 'domain', 'el', 'email', 'expires', 'file', 'filter', 'frame', 'gate-id', 'gone', 'grep', 'header', 'headers', 'hide', 'level', 'load', 'max', 'max-height', 'method', 'name', 'note', 'origin', 'otp', 'out', 'passphrase', 'path', 'port', 'profile', 'public-url', 'quality', 'reason', 'samesite', 'scale', 'secret-file', 'session', 'site', 'status', 'table', 'text', 'timeout', 'token', 'ttl', 'tunnel', 'type', 'url', 'var', 'wait', 'within']);
 
 export function parse(argv) {
   const args = [];

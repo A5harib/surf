@@ -3,6 +3,8 @@
 import * as fedcm from '../fedcm.js';
 import * as captcha from '../captcha.js';
 import * as liveview from '../liveview.js';
+import * as remoteView from '../remote/view.js';
+import { connectorFor } from '../remote/config.js';
 import { isoEval } from '../iso.js';
 import { HOME, PROFILE } from '../paths.js';
 import { REF, sleep, race, tabNo, hookContext, target, act, BLOCKERS, LAST_HINT } from './shared.js';
@@ -237,7 +239,7 @@ async function swapMode(s, headed, st) {
   if (headed) keepStart(s, st.cookies); else keepStop();
 }
 
-// handoff [message] [--url glob] [--text str] [--gone target] [--timeout seconds] [--url-only] [--no-notify]
+// handoff [message] [--url glob] [--text str] [--gone target] [--timeout seconds] [--url-only] [--local] [--no-notify]
 // The live handoff: src/liveview.js shows the current tab, this loop watches for the end.
 // With no --url, --text or --gone, a CAPTCHA that was on the page when the handoff began ends it by being passed.
 async function handoffLive(s, o) {
@@ -250,8 +252,13 @@ async function handoffLive(s, o) {
   }
   const auto = explicit || !!kind;
   const note = auto ? ' This window closes by itself when you are done.' : ' Press Done when you are finished.';
+  // Remote mode on (a paired connector is running): a takeover the person finishes from the surf site on their
+  // phone, with a push notification. --local keeps the old viewer on this computer.
+  const remote = !o.local && !o.urlOnly && connectorFor(HOME);
   const viewer = liveview.viewerMode({ urlOnly: o.urlOnly });
-  const view = await liveview.start({ ctx: s.context, pages: () => s.pages(), first: page, msg: o.msg + '.' + note, home: HOME, auto, viewer, agent: s.agent || null, notify: !o.noNotify });
+  const view = remote
+    ? await remoteView.startTakeover({ page, msg: o.msg, agent: s.agent || null })
+    : await liveview.start({ ctx: s.context, pages: () => s.pages(), first: page, msg: o.msg + '.' + note, home: HOME, auto, viewer, agent: s.agent || null, notify: !o.noNotify });
   const deadline = Date.now() + o.limit * 1000;
   let reason = null, seenGone = false, nTabs = s.pages().length, passes = 0;
   try {
@@ -280,7 +287,7 @@ async function handoffLive(s, o) {
         if (passes >= 2) { reason = `done: the ${kind} check was passed`; break; }
       }
       await view.front?.();
-      if (view.done) { reason = 'done: the person pressed Done'; break; }
+      if (view.done) { reason = view.doneReason || 'done: the person pressed Done'; break; }
       if (view.closed) { reason = 'done: window closed'; break; }
       if (Date.now() >= deadline) { reason = `timeout after ${Math.round(o.limit)}s`; break; }
       await sleep(250);
@@ -293,7 +300,7 @@ async function handoffLive(s, o) {
   return [
     reason,
     `same tab, nothing was reloaded: tab ${tabNo(s, cur)} of ${s.pages().length} -> ${cur.url()}`,
-    `liveview: ${view.url} (${view.mode}, closed)`,
+    view.mode === 'remote' ? `takeover: ${view.id} on the surf site (closed)` : `liveview: ${view.url} (${view.mode}, closed)`,
     view.blocked ? `${liveview.BLOCKED_MSG} (${view.blocked} request${view.blocked > 1 ? 's' : ''} refused)` : null,
   ].filter(Boolean).join('\n');
 }
@@ -324,7 +331,7 @@ async function handoffRun(s, args, f) {
   // out on the SSE bus (handoff-ready) and in viewer.json for a chat UI to show. Only this agent's tab is shown,
   // so other agents keep working.
   const urlOnly = !!f['url-only'] && !f.window;
-  if (urlOnly || (!wasHeaded && !f.window && process.env.SURF_HANDOFF !== 'window')) return handoffLive(s, { msg: args.join(' ') || 'finish this step', urlOk, wantUrl, textLow, wantText, goneSel, wantGone, limit, urlOnly, noNotify: !!f['no-notify'] || f.notify === false });
+  if (urlOnly || (!wasHeaded && !f.window && process.env.SURF_HANDOFF !== 'window')) return handoffLive(s, { msg: args.join(' ') || 'finish this step', urlOk, wantUrl, textLow, wantText, goneSel, wantGone, limit, urlOnly, local: !!f.local, noNotify: !!f['no-notify'] || f.notify === false });
   const google = s.pages().some((p) => p.url().startsWith('https://accounts.google.com/'));
   let st = await capture(s);
   if (!wasHeaded) await swapMode(s, true, st);

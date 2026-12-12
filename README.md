@@ -11,7 +11,7 @@ git clone <repo-url> surf && cd surf   # TODO: confirm repo URL or npm package n
 npm install
 ```
 
-Put `bin/` on your PATH so `surf` resolves. <!-- TODO: confirm exact PATH steps per OS, or an npm link / global install command -->
+Put `bin/` on your PATH so `surf` resolves, or install the checkout globally with `npm i -g .`. The package is marked private, so it cannot be published to npm by accident. <!-- TODO: confirm exact PATH steps per OS -->
 
 Optional, for faster startup, build the native client. This needs a Rust toolchain.
 
@@ -97,6 +97,46 @@ visible window open on the surf profile. Sign in to anything, then run "surf hid
 Tip: sign in to Chrome sync inside the `surf show` window. Your saved passwords and autofill from your main Google account then come across, and you do not retype each login.
 
 CAPTCHAs and two-factor prompts need a person. Use `surf show` for those too.
+
+## Remote mode: your browser on your phone
+
+Remote mode puts surf's browser on your phone. When an agent hits a sign-in wall or a CAPTCHA, your phone gets a notification. You tap it, get past the wall in a live view of the tab, and press Hand back. The agent carries on with the login saved.
+
+The site is https://surf-remote.vercel.app. Only the Google account on its allow list can sign in.
+
+Pair the computer once:
+
+```console
+$ surf remote connect
+pairing code: K7QX-M3TD
+enter it at https://surf-remote.vercel.app/#pair after signing in with Google (it expires in 10 minutes)
+waiting for the code...
+paired as "DESKTOP-JEQ5OB1"
+online as "DESKTOP-JEQ5OB1" (tailscale tunnel https://desktop-jeq5ob1.tail4231c4.ts.net:8443)
+```
+
+On the phone:
+
+1. Open https://surf-remote.vercel.app and sign in with Google.
+2. The browser opens the pairing box. Type the code the computer printed.
+3. Under Notifications, press Turn on. On iPhone, add the site to the home screen first (Share, then Add to Home Screen) and turn notifications on from the installed app.
+
+The computer shows up as online, with each surf profile, its open tabs and what each agent is doing. Open live shows a profile's browser. Stop shuts that profile's browser down.
+
+Day to day:
+
+- `surf remote start` brings the computer online after a reboot. `surf remote stop` takes it offline. `surf remote status` says which.
+- An agent runs `surf handoff "GitHub wants you to sign in"` when it needs you. While the computer is online this goes to your phone instead of a desktop window. The command waits, then prints `done: handed back by <you> after 40s` when you press Hand back. Pass `--local` for the desktop window anyway.
+- Every takeover is logged on the dashboard: who opened it, when, which computer and tab, and how it ended.
+
+How it stays private:
+
+- The computer only makes outbound connections. A Tailscale Funnel on port 8443 carries the live view, so there is no router port to open. cloudflared is the fallback (`--tunnel cloudflared`).
+- The connector on the computer listens on 127.0.0.1 and refuses anything without a live token signed by the site for that computer. A token lasts 90 seconds, works once, and only from the site's own pages. Eight bad tokens from one address lock it out for 15 minutes.
+- Chrome's debugging port stays on 127.0.0.1 and never goes through the tunnel.
+- Secrets live in Doppler (`html-2`, config `prd_surf-remote`). `scripts/site-env.sh` copies them into the Vercel project.
+
+`docs/remote/` has phone screenshots and the design notes. `node test/remote/run.js` tests the security rules locally. `doppler run -p html-2 -c prd_surf-remote -- node test/remote/e2e.mjs` runs the whole flow against the real site from a phone-sized browser.
 
 ## Use it from any agent
 

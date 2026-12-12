@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>surf</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#111316">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/common.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div id="signin" class="gate" hidden>
+  <main>
+    <h1>surf</h1>
+    <p>Watch and drive your computer's browser from here. Only the account that owns this site can sign in.</p>
+    <a class="btn primary" id="google" href="/v1/auth/google">Sign in with Google</a>
+  </main>
+</div>
+
+<div id="app" hidden>
+  <header class="top">
+    <span class="mark">surf</span>
+    <span class="who" id="who"></span>
+    <button class="btn small" id="logout">Sign out</button>
+  </header>
+  <div class="wrap">
+    <section id="needs"></section>
+
+    <h2>Computers</h2>
+    <section id="devices"><div class="empty">Loading.</div></section>
+
+    <h2 id="pair">Pair a computer</h2>
+    <div class="card">
+      <form class="pair" id="pairform" autocomplete="off">
+        <input class="field" id="code" name="code" placeholder="ABCD-2345" maxlength="9" inputmode="text" autocapitalize="characters" spellcheck="false" aria-label="Pairing code">
+        <button class="btn primary">Pair</button>
+      </form>
+      <div class="note" id="pairnote">Run <code>surf remote connect</code> on the computer and type the code it prints.</div>
+    </div>
+
+    <h2>Notifications</h2>
+    <div class="card">
+      <div class="row"><span class="grow" id="pushstate">Checking.</span><button class="btn small" id="pushbtn" hidden></button></div>
+      <div class="note" id="pushnote">A push arrives when an agent needs you to sign in or pass a check. On iPhone, add this site to the home screen first.</div>
+    </div>
+
+    <h2>Takeover log</h2>
+    <div class="card"><table class="log"><tbody id="log"><tr><td></td><td class="empty">Nothing yet.</td></tr></tbody></table></div>
+  </div>
+</div>
+</body>
+</html>

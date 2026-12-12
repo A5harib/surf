@@ -1,0 +1,149 @@
+// The dashboard: computers, their profiles, tabs and agents, open takeovers, pairing, push, the takeover log.
+const $ = (id) => document.getElementById(id);
+let me = null, vapid = null, timer = null;
+
+function b64ToBytes(s) {
+  const p = '='.repeat((4 - (s.length % 4)) % 4);
+  const raw = atob((s + p).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+const liveLink = (deviceId, profile, takeover) => '/live.html?device=' + encodeURIComponent(deviceId) + '&profile=' + encodeURIComponent(profile) + (takeover ? '&takeover=' + encodeURIComponent(takeover) : '');
+
+function renderNeeds(takeovers) {
+  const open = takeovers.filter((t) => t.status === 'open');
+  $('needs').innerHTML = open.length ? '<h2>Needs you</h2>' + open.map((t) => `
+    <div class="card need">
+      <div class="msg">${esc(t.msg)}</div>
+      <div class="meta">${esc(t.device)} · ${esc(t.profile)}${t.agent ? ' · agent ' + esc(t.agent) : ''} · ${ago(t.startedAt)}</div>
+      ${t.tabUrl ? `<div class="meta">${esc(hostOf(t.tabUrl))}</div>` : ''}
+      <div class="actions"><a class="btn primary" href="${liveLink(t.deviceId, t.profile, t.id)}">Take over</a></div>
+    </div>`).join('') : '';
+}
+
+function renderProfile(d, p) {
+  const tabs = (p.tabs || []).slice(0, 6);
+  const agents = (p.agents || []).filter((a) => a.running || a.id);
+  const last = (p.activity || []).slice(-3).reverse();
+  const tag = p.takeovers?.length ? '<span class="tag amber">needs you</span>' : p.running ? `<span class="tag run">${esc(p.browser === 'up' ? 'browser open' : p.browser)}</span>` : '<span class="tag">stopped</span>';
+  return `<div class="profile">
+    <div class="row"><span class="grow pname">${esc(p.name)}</span>${tag}</div>
+    ${tabs.length ? `<ul class="tabs">${tabs.map((t) => `<li><span class="t">${esc(t.title || '(untitled)')}</span><span class="h">${esc(hostOf(t.url))}</span></li>`).join('')}</ul>` : ''}
+    ${agents.length ? `<div class="act">${agents.map((a) => `<b>${esc(a.id || 'agent')}</b> ${a.running ? 'running ' + esc(a.cmd) : 'idle'}`).join(' · ')}</div>` : ''}
+    ${last.length ? `<div class="act">last: ${last.map((x) => `${esc(x.agent ? x.agent + ' ' : '')}${esc(x.cmd)}${x.ok ? '' : ' (failed)'} ${ago(x.at)}`).join(' · ')}</div>` : ''}
+    <div class="actions">
+      ${d.online ? `<a class="btn small" href="${liveLink(d.id, p.name)}">Open live</a>` : ''}
+      ${d.online && p.running ? `<button class="btn small danger" data-stop="${esc(d.id)}" data-profile="${esc(p.name)}">Stop</button>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderDevices(devices) {
+  if (!devices.length) { $('devices').innerHTML = '<div class="empty">No computers yet. Pair one below.</div>'; return; }
+  $('devices').innerHTML = devices.map((d) => {
+    const ps = (d.status?.profiles || []).slice().sort((a, b) => (b.running - a.running) || a.name.localeCompare(b.name));
+    const shown = ps.filter((p) => p.running || p.name === 'default');
+    const rest = ps.length - shown.length;
+    return `<div class="card">
+      <div class="row"><span class="dot ${d.online ? 'on' : ''}"></span><span class="grow dname">${esc(d.name)}</span>
+        <span class="meta">${d.online ? 'online' : 'offline, seen ' + ago(d.lastSeen)}</span></div>
+      ${d.online ? shown.map((p) => renderProfile(d, p)).join('') : ''}
+      ${d.online && rest > 0 ? `<details class="profile"><summary class="meta">${rest} more profile${rest === 1 ? '' : 's'}, not running</summary>${ps.filter((p) => !shown.includes(p)).map((p) => renderProfile(d, p)).join('')}</details>` : ''}
+      ${!d.online ? '<div class="note">Run <code>surf remote start</code> on it to bring it online.</div>' : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderLog(rows) {
+  if (!rows.length) return;
+  $('log').innerHTML = rows.map((t) => {
+    const when = new Date(t.startedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const end = t.status === 'open' ? 'open now' : `${esc(t.endReason || 'ended')}${t.endedAt ? ' · ' + Math.round((t.endedAt - t.startedAt) / 1000) + ' s' : ''}`;
+    const viewers = t.viewers?.length ? ' · opened by ' + [...new Set(t.viewers.map((v) => v.email))].map(esc).join(', ') : '';
+    return `<tr><td>${when}</td><td><b>${esc(t.msg)}</b><div class="meta">${esc(t.device)} · ${esc(t.profile)}${t.agent ? ' · ' + esc(t.agent) : ''} · ${esc(hostOf(t.tabUrl))}</div><div class="meta">${end}${viewers}</div></td></tr>`;
+  }).join('');
+}
+
+async function load() {
+  try {
+    const [d, t] = await Promise.all([api('devices'), api('takeovers')]);
+    renderNeeds(t.takeovers);
+    renderDevices(d.devices);
+    renderLog(t.takeovers);
+  } catch (e) {
+    if (e.status === 401) return showSignIn();
+    toast(e.message);
+  }
+}
+
+async function pushState() {
+  const btn = $('pushbtn'), st = $('pushstate');
+  if (!('PushManager' in window) || !('serviceWorker' in navigator)) { st.textContent = 'This browser cannot get push notifications here.'; return; }
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  btn.hidden = false;
+  if (sub && Notification.permission === 'granted') { st.textContent = 'On for this device.'; btn.textContent = 'Send a test'; btn.onclick = testPush; return; }
+  st.textContent = Notification.permission === 'denied' ? 'Blocked in this browser\'s settings.' : 'Off for this device.';
+  btn.textContent = 'Turn on';
+  btn.disabled = Notification.permission === 'denied';
+  btn.onclick = enablePush;
+}
+
+async function enablePush() {
+  try {
+    if (!vapid) throw new Error('push is not set up on the site');
+    if (await Notification.requestPermission() !== 'granted') return pushState();
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(vapid) });
+    await api('push/subscribe', { subscription: sub.toJSON() });
+    toast('Notifications are on.');
+  } catch (e) { toast('Could not turn on notifications: ' + e.message); }
+  pushState();
+}
+
+async function testPush() {
+  try { const r = await api('push/test', {}); toast(r.sent ? 'Sent. It should arrive in a few seconds.' : 'No device took it. Turn notifications off and on again.'); } catch (e) { toast(e.message); }
+}
+
+function showSignIn() {
+  clearInterval(timer);
+  $('app').hidden = true;
+  $('signin').hidden = false;
+  $('google').href = '/v1/auth/google?next=' + encodeURIComponent(location.pathname + location.search + location.hash);
+}
+
+async function boot() {
+  try { me = await api('me'); } catch (e) { if (e.status === 401) return showSignIn(); $('devices').textContent = e.message; }
+  vapid = me?.vapid || null;
+  $('signin').hidden = true;
+  $('app').hidden = false;
+  $('who').textContent = me?.email || '';
+  $('logout').onclick = async () => { await api('auth/logout', {}).catch(() => {}); location.replace('/'); };
+  $('pairform').onsubmit = async (e) => {
+    e.preventDefault();
+    const note = $('pairnote');
+    note.className = 'note';
+    note.textContent = 'Pairing.';
+    try {
+      const r = await api('pair/claim', { code: $('code').value });
+      note.className = 'note ok';
+      note.textContent = `Paired "${r.name}". It shows up above once it comes online.`;
+      $('code').value = '';
+      setTimeout(load, 2500);
+    } catch (err) { note.className = 'note bad'; note.textContent = err.message; }
+  };
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-stop]');
+    if (!b) return;
+    if (!confirm(`Stop the "${b.dataset.profile}" browser on this computer? Agents using it lose their current command.`)) return;
+    b.disabled = true;
+    try { toast('Stop: ' + await control(b.dataset.stop, b.dataset.profile, { t: 'stop' })); } catch (err) { toast(err.message); }
+    setTimeout(load, 1200);
+  });
+  if (location.hash === '#pair') { $('pair').scrollIntoView(); $('code').focus(); }
+  pushState().catch(() => {});
+  await load();
+  timer = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 5000);
+}
+
+boot();

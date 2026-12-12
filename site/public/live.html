@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover,interactive-widget=resizes-content">
+<title>surf live</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#191c20">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+<script src="/common.js" defer></script>
+<script src="/live.js" defer></script>
+</head>
+<body class="live">
+<div class="lbar">
+  <a class="ib" href="/" aria-label="Dashboard" title="Dashboard"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/></svg></a>
+  <button class="ib" id="back" aria-label="Back" disabled><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button class="ib" id="fwd" aria-label="Forward" disabled><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  <form id="urlform"><input id="url" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="go" aria-label="Address"></form>
+  <button class="ib" id="reload" aria-label="Reload"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg></button>
+  <button class="ib" id="tabsbtn" aria-label="Tabs"><span id="ntabs">0</span></button>
+</div>
+<div class="banner" id="banner" hidden>
+  <div class="grow"><div class="msg" id="tmsg"></div><div class="meta" id="tmeta"></div></div>
+  <button class="btn primary" id="handback">Hand back</button>
+</div>
+<div id="stage">
+  <canvas id="screen"></canvas>
+  <div class="cover" id="cover"><p class="big" id="covertitle">Connecting</p><p id="covertext"></p><div id="coveractions"></div></div>
+</div>
+<div class="kbar">
+  <button class="btn" id="kbbtn">Keyboard</button>
+  <button class="btn" data-key="Tab">Tab</button>
+  <button class="btn" data-key="Enter">Enter</button>
+  <button class="btn" data-key="Backspace" aria-label="Backspace">&#9003;</button>
+  <button class="btn" data-key="Escape">Esc</button>
+  <button class="btn" id="paste">Paste</button>
+  <button class="btn" id="layout" title="Lay the page out for this screen">Phone layout</button>
+  <button class="btn" id="fit">Fit</button>
+  <span class="chip" id="chip">offline</span>
+</div>
+<textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the page"></textarea>
+<div class="sheet" id="sheet" hidden><div class="in"><div class="grab"></div><div id="tablist"></div><div class="actions"><button class="btn" id="newtab">New tab</button><button class="btn" id="closesheet">Close</button></div></div></div>
+</body>
+</html>

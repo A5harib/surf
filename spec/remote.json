@@ -1,0 +1,7 @@
+{
+  "group": "remote",
+  "valueFlags": ["name", "tunnel", "port", "public-url"],
+  "commands": [
+    { "name": "remote", "aliases": [], "capability": "admin", "usage": "surf remote connect | start | stop | status | open | unpair [--site URL] [--name NAME] [--tunnel auto|tailscale|cloudflared|none]", "summary": "watch and drive this browser from your phone through the surf site; agents' handoffs become phone takeovers", "local": true }
+  ]
+}

@@ -23,7 +23,8 @@ is finished so your tabs close and unused headless Chrome shuts down cleanly.
 - Prefer `snap` over screenshots: far fewer tokens, and you get refs. Long article? `surf text`.
 - Looking for one thing? `surf find "sign in"` beats a full snapshot. All URLs: `surf links`.
 - Refs survive small changes. If one is gone, run `surf snap` again.
-- Known steps go in one call: `surf batch "fill @e1 a@b.co ;; fill @e2 pw ;; click @e3 --diff"`.
+- Known steps go in one call: `surf act "fill @e1 a@b.co ;; fill @e2 pw ;; click @e3"`. It drops the
+  plain "ok" lines, keeps navigations and hints, and ends with one snapshot, so you need no extra `snap`.
 - Wait on conditions, not sleeps: `surf wait --text "Done"`, `--url "**/dashboard"`, `--gone @e4`.
 - Tabs count from 1: `surf tabs`, `surf tab 2`.
 - Dialogs are accepted for you and reported. Downloads are saved and their path printed.
@@ -60,6 +61,9 @@ Never ask for a password and never type one the user did not give you for this t
   `--window` restarts Chrome with a real window and reloads the tabs: only for passkeys or file pickers.
   It runs while other agents are busy, and they keep working. `surf snap` and `surf wait` repeat the
   hint while a CAPTCHA is still unpassed, so check there if an earlier reply was thrown away.
+  In remote mode (`surf remote status` says online) the handoff goes to the person's phone as a push
+  instead of a window, and prints `done: handed back by ...` when they press Hand back. Write the
+  message as what they will see on the lock screen: "GitHub wants you to sign in".
 
 ## Several agents at once
 
@@ -115,7 +119,7 @@ the user's OK and Extensions sync off for that profile, or the switch-off reache
     surf fedcm [n|dismiss]   answer a "fedcm:" sign-in account chooser (Google One Tap)
     surf back | forward | reload | url | tabs | tab <n> | tab new [url] | tab close [n]
     surf show | hide | handoff [msg] | status | done [--keep]      surf profile [list|new|use]
-    surf batch "cmd ;; cmd"
+    surf act "cmd ;; cmd"   (steps, then one snapshot)      surf batch "cmd ;; cmd"   (every reply)
 
 Target is a ref (`@e3`) or a selector: `"#id"`, `"text=Sign in"`, `'role=button[name="Sign in"]'`.
 Add `--json` for machine output, `--timeout ms` to change an action's wait (default 5000).
