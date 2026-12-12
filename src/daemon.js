@@ -41,6 +41,9 @@ const policyMod = await optional('./policy.js');
 const syncMod = await optional('./sync.js');
 const bundleMod = await optional('./bundle.js');
 const approveMod = await optional('./approve.js');
+// Remote mode (src/remote/): the live view socket, and a guard that keeps surf's own browser off the surf site.
+const remoteView = await optional('./remote/view.js');
+const remoteCfg = await optional('./remote/config.js');
 
 // ---- one daemon per home ----------------------------------------------------
 // Two clients can start at once and both spawn us. The lock file is created with 'wx' (atomic),
@@ -85,6 +88,8 @@ const pipePath = pipePathFor(HOME);
 // Each agent id gets its own tabs and lane; requests with no id share one lane, the old single queue.
 const agents = new Agents(session, { idleMs: (agentIdleMin > 0 ? agentIdleMin : 5) * 60000, home: HOME });
 session._agents = agents;
+remoteView.init?.({ session, agents, profile: PROFILE_NAME });
+const remoteBusy = () => !!remoteView.busy?.();
 
 let lastActive = Date.now();
 let inflight = 0;
@@ -95,6 +100,24 @@ let didAutoPull = false;
 let pushedOnClose = false;
 
 const guardedContexts = new WeakSet();
+// While remote mode is on, surf's own Chrome may not load the surf site or the tunnel. Its profile is signed in to
+// Google, so a prompt-injected agent could otherwise sign in to the site and press Hand back, or watch other tabs.
+const remoteGuarded = new WeakSet();
+let remoteOrigins = { at: 0, set: new Set() };
+function remoteBlocked(url) {
+  if (Date.now() - remoteOrigins.at > 3000) {
+    const set = new Set();
+    try {
+      const base = remoteCfg.baseOf(HOME);
+      const site = remoteCfg.siteOrigin(base);
+      if (site) set.add(site);
+      const run = remoteCfg.readRun(base);
+      if (run?.tunnel) set.add(new URL(run.tunnel).origin);
+    } catch {}
+    remoteOrigins = { at: Date.now(), set };
+  }
+  try { const u = url instanceof URL ? url : new URL(String(url)); return remoteOrigins.set.has(u.origin.replace(/^ws/, 'http')); } catch { return false; }
+}
 const watchedBrowsers = new WeakSet();
 
 // Self-heal crash tracking: relaunch Chrome if >= threshold consecutive crashes occur in 60s.
@@ -143,6 +166,10 @@ async function ensureContextHooks() {
         if (debug) console.log(stamp(), 'installDomainGuard failed:', e?.message || e);
       }
     }
+  }
+  if (ctx && !remoteGuarded.has(ctx) && remoteCfg.connectorFor?.(HOME)) {
+    remoteGuarded.add(ctx);
+    try { await ctx.route(remoteBlocked, (route) => { emit('remote-blocked', { url: route.request().url() }); return route.abort('blockedbyclient').catch(() => {}); }); } catch {}
   }
   const b = session.browser;
   if (b && !watchedBrowsers.has(b)) {
@@ -415,6 +442,7 @@ async function execAll(cmds, s = session, opts = {}) {
         const keepReason = c.flags?.keep ? '--keep'
           : session.personActive() || session.headed ? 'visible window'
           : session.handoff ? 'handoff active'
+          : remoteBusy() ? 'someone is using the remote live view'
           : others.length ? `active agents: ${others.join(', ')}`
           : inflight > 1 ? 'another command in flight'
           : null;
@@ -519,8 +547,15 @@ async function handleRequest(req, res) {
       version: pkgVersion,
       spec_hash: SPEC_HASH,
       pid: process.pid,
-      idle: !inflight && !agents.busy() && !agents.list().length && !session.headed && !session.person && !session.handoff,
+      idle: !inflight && !agents.busy() && !agents.list().length && !session.headed && !session.person && !session.handoff && !remoteBusy(),
     });
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+    res.end(body);
+    return;
+  }
+
+  if (pathname === '/remote/state') {
+    const body = JSON.stringify(remoteView.summary ? await remoteView.summary() : { browser: 'unknown' });
     res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return;
@@ -569,6 +604,15 @@ async function handleRequest(req, res) {
 }
 
 const tcpServer = http.createServer(handleRequest);
+// WebSocket upgrades: only /remote, the live view socket for the local connector. Same check as every request.
+tcpServer.on('upgrade', (req, socket, head) => {
+  if (!allowed(req) || (req.url || '').split('?')[0] !== '/remote' || !remoteView.upgrade) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    return;
+  }
+  lastActive = Date.now();
+  remoteView.upgrade(req, socket, head);
+});
 tcpServer.on('connection', (s) => s.setNoDelay(true)); // small request/response pairs: Nagle would add tens of ms on localhost
 
 const ipcServer = http.createServer(handleRequest);
@@ -623,6 +667,7 @@ setInterval(() => {
     Promise.resolve(session.personExit).catch(() => {}).then(() => safeAutoPush({ ensureIfNeeded: true }));
   }
   if (port && (!st || st.pid !== process.pid)) { try { writeState(); } catch {} }
+  if (remoteBusy()) lastActive = Date.now();
   if (idleMs && !inflight && !session.headed && !session.person && !session.handoff && !agents.busy() && Date.now() - lastActive >= idleMs) {
     console.log(stamp(), `idle for ${Math.round(idleMs / 60000)} min, shutting down`);
     shutdown();

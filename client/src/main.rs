@@ -27,7 +27,7 @@ use std::process::Command;
 use std::time::Duration;
 
 /// Commands the client runs itself, before any daemon is involved.
-const CLIENT_LOCAL: &[&str] = &["mcp", "setup", "do", "profile", "profiles", "doctor"];
+const CLIENT_LOCAL: &[&str] = &["mcp", "setup", "do", "profile", "profiles", "doctor", "remote"];
 
 // ---------- output ----------
 
@@ -202,6 +202,7 @@ fn run() -> Res<i32> {
                 }
                 Ok(if r.problems > 0 { 1 } else { 0 })
             }
+            "remote" => run_node("remote.js", &[], &rest),
             _ => run_node("agents.js", &[cmd.as_str()], &rest), // setup, do
         };
     }

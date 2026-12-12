@@ -74,6 +74,10 @@ SIGN-IN WALLS AND HANDOFF
   passkeys, the password manager or a file picker. Google sign-in needs surf show instead.
   Your own commands wait until the handoff ends; other agents keep working (only --window stops them).
   Give your shell a long timeout or run it in the background.
+  Remote mode on (surf remote start): the handoff is a takeover instead. The person gets a push
+  notification with your message, opens the tab live on their phone, and presses Hand back. The
+  handoff prints "done: handed back by <email> after Ns" and you carry on. Write the message for a
+  phone lock screen: "GitHub wants you to sign in". --local keeps the window on this computer.
   snap and wait repeat one hint line while a CAPTCHA on the page is still unpassed.
   After open and after actions surf adds one hint line when it sees a wall:
     hint: CAPTCHA detected (recaptcha: only when ticking the box was not enough) | bot check detected | login page | sign-up form
@@ -86,6 +90,11 @@ SIGN-IN WALLS AND HANDOFF
   Picking an account signs the user in to that site, so ask them if it was not part of the task.
   OAuth popups ("Sign in with Google") become the current tab. When the popup closes you get
     popup closed, back to tab 1 -> https://app.example/dashboard
+
+REMOTE MODE (the person away from this computer)
+  surf remote connect     pair with the surf site: prints a code, the person enters it after Google sign-in
+  surf remote start|stop  online or offline; status shows the tunnel. The site lists this computer, its
+                          profiles, tabs and agents, and has a live view and a Stop button for each profile.
 
 SEVERAL AGENTS ON ONE PROFILE
   Give each agent its own name: SURF_AGENT=research (or --agent research on any command).

@@ -10,7 +10,7 @@ import { DAEMON, NAME_RE, VALUE_FLAGS, parse, splitBatch, resolve, profileHome, 
 export { parse };
 
 // Run as a sibling script with the raw argv, no daemon involved.
-const LOCAL = { mcp: 'mcp.js', setup: 'agents.js', do: 'agents.js', profile: 'profiles.js', profiles: 'profiles.js' };
+const LOCAL = { mcp: 'mcp.js', setup: 'agents.js', do: 'agents.js', profile: 'profiles.js', profiles: 'profiles.js', remote: 'remote.js' };
 
 // Index of the first positional command word in raw argv, skipping leading flags and their values.
 // Fixes `surf --profile mcp mcp` where raw.indexOf('mcp') would match the --profile value instead.
