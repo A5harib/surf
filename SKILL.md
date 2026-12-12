@@ -61,6 +61,9 @@ Never ask for a password and never type one the user did not give you for this t
   `--window` restarts Chrome with a real window and reloads the tabs: only for passkeys or file pickers.
   It runs while other agents are busy, and they keep working. `surf snap` and `surf wait` repeat the
   hint while a CAPTCHA is still unpassed, so check there if an earlier reply was thrown away.
+  In remote mode (`surf remote status` says online) the handoff goes to the person's phone as a push
+  instead of a window, and prints `done: handed back by ...` when they press Hand back. Write the
+  message as what they will see on the lock screen: "GitHub wants you to sign in".
 
 ## Several agents at once
 

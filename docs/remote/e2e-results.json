@@ -1,0 +1,157 @@
+{
+  "when": "2026-12-12T20:13:54.745Z",
+  "site": "https://surf-remote.vercel.app",
+  "tunnel": "tailscale",
+  "results": [
+    {
+      "name": "signed out: the site shows only the Google sign-in",
+      "ok": true,
+      "note": "",
+      "ms": 1632
+    },
+    {
+      "name": "signed out: every data and live endpoint answers 401",
+      "ok": true,
+      "note": "401 401 401 401 401 401",
+      "ms": 273
+    },
+    {
+      "name": "a forged or foreign session cookie is refused",
+      "ok": true,
+      "note": "",
+      "ms": 480
+    },
+    {
+      "name": "Google sign-in: the site hands off to Google through Clerk",
+      "ok": true,
+      "note": "accounts.google.com",
+      "ms": 7430
+    },
+    {
+      "name": "sign-in recorded for the allowed account",
+      "ok": true,
+      "note": "owner",
+      "ms": 441
+    },
+    {
+      "name": "pairing: surf remote connect prints a code, the phone enters it, the computer goes online",
+      "ok": true,
+      "note": "code accepted",
+      "ms": 3631
+    },
+    {
+      "name": "dashboard: the computer is online with its profiles listed",
+      "ok": true,
+      "note": "16 profiles",
+      "ms": 23425
+    },
+    {
+      "name": "notifications: the phone subscribes to web push",
+      "ok": true,
+      "note": "1 subscription on the site",
+      "ms": 6507
+    },
+    {
+      "name": "an agent at a sign-in wall starts a takeover: the dashboard shows \"Needs you\"",
+      "ok": true,
+      "note": "",
+      "ms": 3610
+    },
+    {
+      "name": "the phone gets a push notification for the takeover",
+      "ok": true,
+      "note": "\"Example wants you to sign in\"",
+      "ms": 6618
+    },
+    {
+      "name": "another agent keeps using surf from the CLI during the takeover",
+      "ok": true,
+      "note": "Example Domain",
+      "ms": 503
+    },
+    {
+      "name": "tapping the notification opens the takeover live, through the public tunnel",
+      "ok": true,
+      "note": "Example wants you to sign in",
+      "ms": 3037
+    },
+    {
+      "name": "a tap lands on the right field, and typing on the phone keyboard fills it",
+      "ok": true,
+      "note": "tapped at 166,241 scale 1.00",
+      "ms": 3618
+    },
+    {
+      "name": "a tap on the button clicks it as trusted input",
+      "ok": true,
+      "note": "",
+      "ms": 824
+    },
+    {
+      "name": "pinch zooms the view around the fingers",
+      "ok": true,
+      "note": "scale 3.00",
+      "ms": 702
+    },
+    {
+      "name": "a swipe scrolls the page",
+      "ok": true,
+      "note": "",
+      "ms": 1814
+    },
+    {
+      "name": "Hand back ends the takeover; the waiting agent learns who handed back",
+      "ok": true,
+      "note": "done: handed back by <owner> after 21s",
+      "ms": 350
+    },
+    {
+      "name": "the agent finds the typed text, the click and the scroll in its own tab",
+      "ok": true,
+      "note": "value \"surf-phone-tes\", 1 trusted click, scrollY 624",
+      "ms": 128
+    },
+    {
+      "name": "the takeover log has who, when, which computer and tab, start and end",
+      "ok": true,
+      "note": "21 s, 1 push",
+      "ms": 812
+    },
+    {
+      "name": "live view: open a URL from the address bar, go back, switch tabs",
+      "ok": true,
+      "note": "3 tabs",
+      "ms": 4987
+    },
+    {
+      "name": "outside: the tunnel answers 401 without a token, and has no CDP paths",
+      "ok": true,
+      "note": "401 401 401 401",
+      "ms": 5997
+    },
+    {
+      "name": "outside: WebSocket connects without a valid token, or from another origin, are refused",
+      "ok": true,
+      "note": "401 401 403",
+      "ms": 3697
+    },
+    {
+      "name": "outside: the browser's debugging port is not reachable",
+      "ok": true,
+      "note": "port 50760: outside fail:28, localhost 200",
+      "ms": 11043
+    },
+    {
+      "name": "the dashboard Stop button stops the profile browser",
+      "ok": true,
+      "note": "Stop: stopped",
+      "ms": 3990
+    },
+    {
+      "name": "outside: repeated bad tokens lock the address out (429)",
+      "ok": true,
+      "note": "401 429 429 429 429 429 429 429 429; address locked out for 15 min",
+      "ms": 13422
+    }
+  ]
+}

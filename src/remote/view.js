@@ -205,9 +205,7 @@ class Viewer {
     if (this.layout) await this.applyLayout();
     await c.send('Page.startScreencast', { format: 'jpeg', quality: 62, maxWidth: 1600, maxHeight: 2400, everyNthFrame: 1 }).catch(() => {});
     // The screencast only speaks when the page paints: start from a still so the view is never empty.
-    const vp = await race(page.evaluate(() => [innerWidth, innerHeight]), 800) || [this.meta.w || 1280, this.meta.h || 800];
-    const shot = await capture(c, { format: 'jpeg', quality: 62 }).catch(() => null);
-    if (shot && this.cdp === c && !this.latest) { this.latest = { buf: Buffer.from(shot.data, 'base64'), w: vp[0], h: vp[1] }; this.pump(); }
+    await this.still(c, page);
     const info = () => this.pageInfo().catch(() => {});
     const nav = (f) => { if (f === page.mainFrame()) info(); };
     page.on('framenavigated', nav); page.on('load', info);
@@ -227,11 +225,20 @@ class Viewer {
     this.ackTimer = setTimeout(() => { this.inflight = 0; this.pump(); }, 4000); // a lost ack must not freeze the view
   }
 
+  // One frame now, with the page's current size. The screencast only speaks when the page paints, so a
+  // fresh view or a layout change on a still page would otherwise show nothing, or the old size.
+  async still(c = this.cdp, page = this.page) {
+    if (!c || !page) return;
+    const vp = await race(page.evaluate(() => [innerWidth, innerHeight]), 800) || [this.meta.w || 1280, this.meta.h || 800];
+    const shot = await capture(c, { format: 'jpeg', quality: 62 }).catch(() => null);
+    if (shot && this.cdp === c && (!this.latest || this.latest.w !== vp[0])) { this.latest = { buf: Buffer.from(shot.data, 'base64'), w: vp[0], h: vp[1] }; this.pump(); }
+  }
+
   async applyLayout() {
     const l = this.layout;
     if (!this.cdp) return;
-    if (!l) { await this.cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => {}); return; }
-    await this.cdp.send('Emulation.setDeviceMetricsOverride', { width: l.w, height: l.h, deviceScaleFactor: l.dpr, mobile: true, screenWidth: l.w, screenHeight: l.h }).catch(() => {});
+    if (!l) await this.cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => {});
+    else await this.cdp.send('Emulation.setDeviceMetricsOverride', { width: l.w, height: l.h, deviceScaleFactor: l.dpr, mobile: true, screenWidth: l.w, screenHeight: l.h }).catch(() => {});
   }
 
   takeoverEnded(goodbye, reason) {
@@ -303,6 +310,7 @@ class Viewer {
       case 'layout': {
         this.layout = d.mobile ? { w: Math.round(num(d.w, 280, 1200, 390)), h: Math.round(num(d.h, 300, 2400, 700)), dpr: num(d.dpr, 1, 3, 2) } : null;
         await this.applyLayout();
+        await this.still();
         return;
       }
       case 'start': if (browserState() === 'down') { this.send({ t: 'state', browser: 'starting' }); await s.ensure(); await this.pickAndAttach(); } return;

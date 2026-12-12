@@ -169,7 +169,7 @@ await test('a live socket gets hello, the page, tabs and JPEG frames', async () 
   ok(f[0] === 0xff && f[1] === 0xd8, 'JPEG');
   await until(() => v.msgs.find((m) => m.t === 'page' && m.url === PAGE), 5000, 'page url');
   ok(v.msgs.find((m) => m.t === 'meta')?.w > 0, 'meta');
-  ok(v.msgs.find((m) => m.t === 'tabs')?.tabs.length >= 1, 'tabs');
+  await until(() => v.msgs.find((m) => m.t === 'tabs')?.tabs.length >= 1, 5000, 'tabs');
 });
 
 await test('a tap clicks the button under it, as trusted input', async () => {

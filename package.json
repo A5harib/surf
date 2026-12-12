@@ -1,6 +1,15 @@
 {
   "name": "surf-cli",
   "version": "0.1.0",
+  "private": true,
+  "files": [
+    "bin/",
+    "src/",
+    "spec/",
+    "extensions/",
+    "SKILL.md",
+    "README.md"
+  ],
   "description": "Fast persistent Chrome for AI agents. One profile, saved logins, headless by default, headed on demand.",
   "type": "module",
   "bin": {
