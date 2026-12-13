@@ -639,13 +639,20 @@ async function handleRequest(req, res) {
   inflight++;
   let done;
   try {
+    await session.lifecycle?.onActive().catch(() => {});
     if (agent && !AGENT_RE.test(agent)) {
       done = { results: [{ ok: false, error: `bad agent id "${agent.slice(0, 50)}". Use letters, digits, dot, dash or underscore (max 40).`, ms: 0 }] };
     } else {
       const r = await agents.schedule(agent, cmds, (s, runCtx) => execAll(cmds, s, { capToken, runCtx }));
       done = r.refused ? { results: [{ ok: false, error: r.refused, ms: 0 }] } : r;
     }
-  } finally { inflight--; lastActive = Date.now(); }
+  } finally {
+    inflight--;
+    lastActive = Date.now();
+    if (!inflight && !agents.busy() && !remoteBusy() && !session.headed && !session.handoff && !down) {
+      session.lifecycle?.scheduleIdlePause(400);
+    }
+  }
 
   const out = JSON.stringify({ results: done.results });
   res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(out) });
@@ -667,6 +674,7 @@ tcpServer.on('upgrade', async (req, socket, head) => {
     return;
   }
   lastActive = Date.now();
+  await session.lifecycle?.onActive().catch(() => {});
   rv.upgrade(req, socket, head);
 });
 tcpServer.on('connection', (s) => s.setNoDelay(true)); // small request/response pairs: Nagle would add tens of ms on localhost

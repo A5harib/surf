@@ -33,6 +33,8 @@ export class TabLifecycle {
     this.s = session;
     this.slots = [];              // ordered [{ kind: 'live', page } | { kind: 'hibernated', url, title, agent }]
     this.frozen = new WeakSet();  // live pages currently frozen via CDP
+    this.animPaused = new WeakSet(); // live pages with CSS/Web animations paused while headless & idle
+    this.animEnabled = new WeakSet();
     this.lastUsed = new WeakMap();// page -> timestamp
     this.titles = new WeakMap();  // page -> last known title
     this.cdpCache = new WeakMap();// page -> CDPSession
@@ -40,13 +42,18 @@ export class TabLifecycle {
     this.lastPressure = 0;
     this.busy = false;
     this.reconcileTimer = null;
+    this.idleAnimTimer = null;
   }
 
   reset() {
     clearTimeout(this.reconcileTimer);
+    clearTimeout(this.idleAnimTimer);
     this.reconcileTimer = null;
+    this.idleAnimTimer = null;
     this.slots = [];
     this.frozen = new WeakSet();
+    this.animPaused = new WeakSet();
+    this.animEnabled = new WeakSet();
     this.cdpCache = new WeakMap();
     this.closing = new WeakSet();
   }
@@ -128,13 +135,63 @@ export class TabLifecycle {
   async wake(page) {
     if (!page || page.isClosed()) return;
     this.lastUsed.set(page, Date.now());
-    if (!this.frozen.has(page)) return;
+    const wasFrozen = this.frozen.has(page);
+    const wasPaused = this.animPaused.has(page);
+    if (!wasFrozen && !wasPaused) return;
     this.frozen.delete(page);
+    this.animPaused.delete(page);
     const c = await this.#cdpFor(page);
     if (!c) return;
-    try {
-      await c.send('Page.setWebLifecycleState', { state: 'active' });
-    } catch {}
+    if (wasFrozen) {
+      try { await c.send('Page.setWebLifecycleState', { state: 'active' }); } catch {}
+    }
+    if (wasPaused) {
+      try { await c.send('Animation.setPlaybackRate', { playbackRate: 1 }); } catch {}
+    }
+  }
+
+  // Called when the daemon begins handling a command or remote/handoff view: resume paused animations immediately.
+  async onActive() {
+    clearTimeout(this.idleAnimTimer);
+    this.idleAnimTimer = null;
+    if (!this.s.context) return;
+    const tasks = [];
+    for (const p of this.s.context.pages()) {
+      if (p.isClosed() || !this.animPaused.has(p)) continue;
+      this.animPaused.delete(p);
+      tasks.push(this.#cdpFor(p).then((c) => c?.send('Animation.setPlaybackRate', { playbackRate: 1 }).catch(() => {})));
+    }
+    if (tasks.length) await Promise.all(tasks);
+  }
+
+  // Called when the daemon goes idle (no commands in flight, headless, no handoff/remote view):
+  // pause invisible headless CSS/Web animations so idle pages do not software-paint at 60 FPS.
+  // JS timers, fetches and WebSockets keep running normally.
+  scheduleIdlePause(delayMs = 400) {
+    if (!lifecycleEnabled() || this.s.headed || this.s.handoff || this.s.closing) return;
+    clearTimeout(this.idleAnimTimer);
+    this.idleAnimTimer = setTimeout(() => {
+      this.idleAnimTimer = null;
+      this.#pauseActiveAnimations().catch(() => {});
+    }, delayMs);
+    this.idleAnimTimer.unref();
+  }
+
+  async #pauseActiveAnimations() {
+    if (!lifecycleEnabled() || this.s.headed || this.s.handoff || this.s.closing || !this.s.context) return;
+    for (const p of this.s.context.pages()) {
+      if (p.isClosed() || this.frozen.has(p) || this.animPaused.has(p)) continue;
+      const c = await this.#cdpFor(p);
+      if (!c) continue;
+      try {
+        if (!this.animEnabled.has(p)) {
+          await c.send('Animation.enable');
+          this.animEnabled.add(p);
+        }
+        await c.send('Animation.setPlaybackRate', { playbackRate: 0 });
+        this.animPaused.add(p);
+      } catch {}
+    }
   }
 
   async freeze(page) {

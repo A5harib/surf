@@ -389,7 +389,7 @@ async function usable(page, st) {
   if (page.isClosed()) return null;
   const fresh = () => st.inflight.size > 0;
   const pre = await race(isoEval(page, `(${READY})(${BLOCKERS})`), 900);
-  if (pre?.still && !pre.splash && !fresh()) return pre;
+  if (pre && !pre.splash && !fresh() && (pre.still || (pre.hasContent && (!pre.extScript || pre.complete)))) return pre;
   await race(page.evaluate(QUIET, [60, 400]), 900);
   if (fresh()) {
     // Pages that already rendered real content (Meta SPAs with continuous telemetry beacons) do not need
@@ -404,15 +404,20 @@ async function usable(page, st) {
     if (!await race(page.evaluate(SPLASH), 500)) break;
     await sleep(200);
   }
-  return null;
+  if (page.isClosed()) return null;
+  return (await race(isoEval(page, `(${READY})(${BLOCKERS})`), 500)) || pre;
 }
 // In page, right after DOMContentLoaded: can anything still change this document, is it a splash, title, walls.
 const READY = (blockers) => {
   const t = (document.body && document.body.innerText) || '';
+  const trimmed = t.trim();
   return {
     still: !document.querySelector('script, iframe, frame, object, embed, meta[http-equiv="refresh" i], [onload], [onpageshow], [onerror], [onfocus], [onanimationend], [ontransitionend]'),
-    splash: t.trim().length < 400 && /\bloading\b|please wait|just a moment|checking your browser/i.test(t),
-    textLen: t.trim().length,
+    complete: document.readyState === 'complete',
+    extScript: !!document.querySelector('script[src][async], script[src][defer]'),
+    hasContent: trimmed.length >= 20 || !!document.querySelector('form, input, button, main, article, table, h1, h2, a[href]'),
+    splash: trimmed.length < 400 && /\bloading\b|please wait|just a moment|checking your browser/i.test(trimmed),
+    textLen: trimmed.length,
     title: document.title,
     b: blockers(),
   };
