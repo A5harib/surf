@@ -1,0 +1,458 @@
+{
+  "label": "step1-lean-chrome",
+  "timestamp": "2026-12-13T17:16:06.474Z",
+  "machine": {
+    "cpu": "Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz",
+    "threads": 4,
+    "ramGB": 15.9,
+    "os": "Windows_NT 10.0.19045 x64",
+    "node": "v24.15.0",
+    "chrome": "158.0.8127.108"
+  },
+  "config": {
+    "coldRuns": 3,
+    "warmRuns": 5,
+    "tabCount": 8,
+    "idleMs": 5000
+  },
+  "startup": {
+    "coldNodeMs": {
+      "median": 1089.2,
+      "runs": [
+        1101.2,
+        1072.1,
+        1089.2
+      ]
+    },
+    "coldRustMs": {
+      "median": 989.8,
+      "runs": [
+        971.6,
+        989.8,
+        1023.6
+      ]
+    },
+    "launchPhases": [
+      "pw 546 | port 571 | connect 626 | fit 659 | restore 659",
+      "pw 527 | port 551 | connect 605 | fit 639 | restore 639",
+      "pw 542 | port 559 | connect 612 | fit 643 | restore 643"
+    ],
+    "warmUrlMs": {
+      "median": 29,
+      "runs": [
+        34.2,
+        32.1,
+        28.8,
+        29,
+        29
+      ]
+    }
+  },
+  "pageLoad": {
+    "tiny": {
+      "medianMs": 61.3,
+      "runs": [
+        65.3,
+        62.3,
+        59.6,
+        58.9,
+        61.3
+      ]
+    },
+    "form": {
+      "medianMs": 153.9,
+      "runs": [
+        170.8,
+        155.1,
+        153.5,
+        153.9,
+        145
+      ]
+    },
+    "heavy": {
+      "medianMs": 95.8,
+      "runs": [
+        107.5,
+        100.6,
+        95.8,
+        95.7,
+        94.6
+      ]
+    },
+    "app": {
+      "medianMs": 248.6,
+      "runs": [
+        249.2,
+        265.6,
+        246.6,
+        248.6,
+        246.2
+      ]
+    },
+    "suiteTotalMedianMs": 559.6
+  },
+  "memory": {
+    "singleTabTiny": {
+      "chromeCount": 5,
+      "chromePwsMB": 123.45,
+      "chromeWsMB": 361.84,
+      "chromePrivMB": 167.89,
+      "chromeCpuMs": 4671.9,
+      "daemonPwsMB": 106.79,
+      "daemonWsMB": 142.86,
+      "daemonPrivMB": 176.6,
+      "daemonCpuMs": 1500,
+      "totalCount": 6,
+      "totalPwsMB": 230.23,
+      "totalWsMB": 504.7,
+      "totalPrivMB": 344.49,
+      "totalCpuMs": 6171.9,
+      "byRole": {
+        "daemon": {
+          "count": 1,
+          "pwsMB": 106.79,
+          "wsMB": 142.86,
+          "privMB": 176.6,
+          "cpuMs": 1500
+        },
+        "browser": {
+          "count": 1,
+          "pwsMB": 42.82,
+          "wsMB": 146.46,
+          "privMB": 57.17,
+          "cpuMs": 2890.6
+        },
+        "crashpad-handler": {
+          "count": 1,
+          "pwsMB": 1.68,
+          "wsMB": 9.71,
+          "privMB": 7,
+          "cpuMs": 0
+        },
+        "utility-storage": {
+          "count": 1,
+          "pwsMB": 2.8,
+          "wsMB": 16.73,
+          "privMB": 8.83,
+          "cpuMs": 46.9
+        },
+        "renderer": {
+          "count": 2,
+          "pwsMB": 76.15,
+          "wsMB": 188.93,
+          "privMB": 94.9,
+          "cpuMs": 1734.4
+        }
+      }
+    },
+    "multiTabSeries": [
+      {
+        "tabs": 1,
+        "chromeCount": 5,
+        "chromePwsMB": 131.42,
+        "chromeWsMB": 386.87,
+        "chromePrivMB": 176.1,
+        "chromeCpuMs": 5984.4,
+        "daemonPwsMB": 68.95,
+        "daemonWsMB": 105.02,
+        "daemonPrivMB": 110.91,
+        "daemonCpuMs": 1890.6,
+        "totalCount": 6,
+        "totalPwsMB": 200.36,
+        "totalWsMB": 491.89,
+        "totalPrivMB": 287.02,
+        "totalCpuMs": 7875,
+        "byRole": {
+          "daemon": {
+            "count": 1,
+            "pwsMB": 68.95,
+            "wsMB": 105.02,
+            "privMB": 110.91,
+            "cpuMs": 1890.6
+          },
+          "browser": {
+            "count": 1,
+            "pwsMB": 45.74,
+            "wsMB": 157.25,
+            "privMB": 60.09,
+            "cpuMs": 3296.9
+          },
+          "crashpad-handler": {
+            "count": 1,
+            "pwsMB": 1.68,
+            "wsMB": 9.71,
+            "privMB": 7,
+            "cpuMs": 0
+          },
+          "utility-storage": {
+            "count": 1,
+            "pwsMB": 2.8,
+            "wsMB": 16.73,
+            "privMB": 8.83,
+            "cpuMs": 46.9
+          },
+          "renderer": {
+            "count": 2,
+            "pwsMB": 81.2,
+            "wsMB": 203.18,
+            "privMB": 100.18,
+            "cpuMs": 2640.6
+          }
+        }
+      },
+      {
+        "tabs": 2,
+        "chromeCount": 5,
+        "chromePwsMB": 139.09,
+        "chromeWsMB": 417.61,
+        "chromePrivMB": 183.56,
+        "chromeCpuMs": 6968.8,
+        "daemonPwsMB": 69.08,
+        "daemonWsMB": 105.16,
+        "daemonPrivMB": 110.95,
+        "daemonCpuMs": 1937.5,
+        "totalCount": 6,
+        "totalPwsMB": 208.16,
+        "totalWsMB": 522.77,
+        "totalPrivMB": 294.5,
+        "totalCpuMs": 8906.3,
+        "byRole": {
+          "daemon": {
+            "count": 1,
+            "pwsMB": 69.08,
+            "wsMB": 105.16,
+            "privMB": 110.95,
+            "cpuMs": 1937.5
+          },
+          "browser": {
+            "count": 1,
+            "pwsMB": 46.15,
+            "wsMB": 165.06,
+            "privMB": 60.3,
+            "cpuMs": 3531.3
+          },
+          "crashpad-handler": {
+            "count": 1,
+            "pwsMB": 1.68,
+            "wsMB": 9.71,
+            "privMB": 7,
+            "cpuMs": 0
+          },
+          "utility-storage": {
+            "count": 1,
+            "pwsMB": 2.82,
+            "wsMB": 16.75,
+            "privMB": 8.85,
+            "cpuMs": 46.9
+          },
+          "renderer": {
+            "count": 2,
+            "pwsMB": 88.44,
+            "wsMB": 226.09,
+            "privMB": 107.42,
+            "cpuMs": 3390.7
+          }
+        }
+      },
+      {
+        "tabs": 4,
+        "chromeCount": 5,
+        "chromePwsMB": 161.93,
+        "chromeWsMB": 474.41,
+        "chromePrivMB": 207.08,
+        "chromeCpuMs": 9718.8,
+        "daemonPwsMB": 69.73,
+        "daemonWsMB": 105.81,
+        "daemonPrivMB": 111.57,
+        "daemonCpuMs": 2062.5,
+        "totalCount": 6,
+        "totalPwsMB": 231.66,
+        "totalWsMB": 580.22,
+        "totalPrivMB": 318.65,
+        "totalCpuMs": 11781.3,
+        "byRole": {
+          "daemon": {
+            "count": 1,
+            "pwsMB": 69.73,
+            "wsMB": 105.81,
+            "privMB": 111.57,
+            "cpuMs": 2062.5
+          },
+          "browser": {
+            "count": 1,
+            "pwsMB": 49.86,
+            "wsMB": 177.18,
+            "privMB": 64.04,
+            "cpuMs": 4187.5
+          },
+          "crashpad-handler": {
+            "count": 1,
+            "pwsMB": 1.68,
+            "wsMB": 9.71,
+            "privMB": 7,
+            "cpuMs": 0
+          },
+          "utility-storage": {
+            "count": 1,
+            "pwsMB": 2.86,
+            "wsMB": 16.79,
+            "privMB": 8.89,
+            "cpuMs": 46.9
+          },
+          "renderer": {
+            "count": 2,
+            "pwsMB": 107.53,
+            "wsMB": 270.73,
+            "privMB": 127.15,
+            "cpuMs": 5484.4
+          }
+        }
+      },
+      {
+        "tabs": 8,
+        "chromeCount": 5,
+        "chromePwsMB": 211.69,
+        "chromeWsMB": 588.5,
+        "chromePrivMB": 259.3,
+        "chromeCpuMs": 16609.4,
+        "daemonPwsMB": 70.11,
+        "daemonWsMB": 106.19,
+        "daemonPrivMB": 111.9,
+        "daemonCpuMs": 2265.6,
+        "totalCount": 6,
+        "totalPwsMB": 281.8,
+        "totalWsMB": 694.69,
+        "totalPrivMB": 371.2,
+        "totalCpuMs": 18875,
+        "byRole": {
+          "daemon": {
+            "count": 1,
+            "pwsMB": 70.11,
+            "wsMB": 106.19,
+            "privMB": 111.9,
+            "cpuMs": 2265.6
+          },
+          "browser": {
+            "count": 1,
+            "pwsMB": 54.43,
+            "wsMB": 193.15,
+            "privMB": 68.73,
+            "cpuMs": 5171.9
+          },
+          "crashpad-handler": {
+            "count": 1,
+            "pwsMB": 1.68,
+            "wsMB": 9.71,
+            "privMB": 7,
+            "cpuMs": 0
+          },
+          "utility-storage": {
+            "count": 1,
+            "pwsMB": 2.93,
+            "wsMB": 16.86,
+            "privMB": 8.96,
+            "cpuMs": 46.9
+          },
+          "renderer": {
+            "count": 2,
+            "pwsMB": 152.66,
+            "wsMB": 368.78,
+            "privMB": 174.61,
+            "cpuMs": 11390.7
+          }
+        }
+      }
+    ],
+    "multiTabAfterIdle": {
+      "chromeCount": 5,
+      "chromePwsMB": 197.51,
+      "chromeWsMB": 517.5,
+      "chromePrivMB": 247.18,
+      "chromeCpuMs": 28546.9,
+      "daemonPwsMB": 70.12,
+      "daemonWsMB": 106.2,
+      "daemonPrivMB": 111.87,
+      "daemonCpuMs": 2265.6,
+      "totalCount": 6,
+      "totalPwsMB": 267.63,
+      "totalWsMB": 623.7,
+      "totalPrivMB": 359.05,
+      "totalCpuMs": 30812.5,
+      "byRole": {
+        "daemon": {
+          "count": 1,
+          "pwsMB": 70.12,
+          "wsMB": 106.2,
+          "privMB": 111.87,
+          "cpuMs": 2265.6
+        },
+        "browser": {
+          "count": 1,
+          "pwsMB": 55.34,
+          "wsMB": 172.37,
+          "privMB": 70.57,
+          "cpuMs": 5937.5
+        },
+        "crashpad-handler": {
+          "count": 1,
+          "pwsMB": 1.65,
+          "wsMB": 9.68,
+          "privMB": 6.92,
+          "cpuMs": 0
+        },
+        "utility-storage": {
+          "count": 1,
+          "pwsMB": 2.91,
+          "wsMB": 16.9,
+          "privMB": 8.93,
+          "cpuMs": 46.9
+        },
+        "renderer": {
+          "count": 2,
+          "pwsMB": 137.6,
+          "wsMB": 318.54,
+          "privMB": 160.76,
+          "cpuMs": 22562.5
+        }
+      }
+    },
+    "ramPerTab": {
+      "chromePwsMB": 9.44,
+      "chromePrivMB": 10.15,
+      "chromeWsMB": 18.66,
+      "totalPwsMB": 9.61,
+      "fromTabs": 1,
+      "toTabs": 8
+    },
+    "tab1SwitchBackOk": true
+  },
+  "cpu": {
+    "idle1TabTiny": {
+      "wallMs": 5016,
+      "chromeCpuMs": 531.3,
+      "daemonCpuMs": 0,
+      "totalCpuMs": 531.3,
+      "chromeCpuPct": 10.6,
+      "daemonCpuPct": 0,
+      "totalCpuPct": 10.6
+    },
+    "busyWorkload": {
+      "wallMs": 1437,
+      "chromeCpuMs": 843.8,
+      "daemonCpuMs": 312.5,
+      "totalCpuMs": 1156.3,
+      "chromeCpuPct": 58.7,
+      "daemonCpuPct": 21.7,
+      "totalCpuPct": 80.5
+    },
+    "idleMultiTab": {
+      "wallMs": 5010,
+      "chromeCpuMs": 8203.1,
+      "daemonCpuMs": 0,
+      "totalCpuMs": 8203.1,
+      "chromeCpuPct": 163.7,
+      "daemonCpuPct": 0,
+      "totalCpuPct": 163.7
+    }
+  }
+}

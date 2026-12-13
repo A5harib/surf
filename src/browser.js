@@ -10,8 +10,14 @@
 //       is no init-script patch to detect (an arrow-function getter made BrowserScan say "Robot").
 //   --enable-automation / --no-sandbox / --password-store=basic / --use-mock-keychain
 //       automation bar, security, and what playwright.launch() adds. Never.
-//   --disable-background-networking, --disable-component-update, --disable-gpu, ...
-//       measured: no startup gain, only risk (numbers in test/lifecycle/run.js header).
+//   --disable-sync / --disable-sync-preferences
+//       never set: real Chrome's Google Sync, saved passwords, bookmarks and extensions stay working.
+//
+// Lean headless flags (LEAN_HEADLESS below): cut Chrome 158 headless from 11-18 processes down to 4
+// (eliminating hidden component-extension service workers, TopChrome WebUI omnibox renderer, spare
+// renderer, BFCache retention, out-of-process network service, and standalone GPU process). Measured
+// in test/lean/baseline.json vs test/lean/step1-lean-chrome.json. Set SURF_LEAN=0 to disable, or
+// SURF_GPU=1 to keep hardware GPU acceleration in headless mode.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -38,6 +44,63 @@ const FRAME = WIN ? [16, 95] : [0, 0];
 // same score a real headed window gets. A headed window parked off-screen scored no better and Reddit
 // walled it 2/2 while headless passed 8/8 (test/stealth/results.md), so headless stays.
 const SCREEN = '--screen-info={1920x1080 workAreaBottom=40}';
+
+// Stripped headless Chrome flags: keep Google Sync, saved passwords, bookmarks and user extensions
+// intact while removing hidden renderers, component-extension background workers, BFCache, and
+// extra utility/GPU processes. Never used in person mode (`surf show`).
+const LEAN_DISABLE_FEATURES = [
+  'SitePerProcess',
+  'IsolateOrigins',
+  'SpareRendererForSitePerProcess',
+  'BackForwardCache',
+  'WebUIOmniboxPopup',
+  'PreloadTopChromeWebUI',
+  'InitialWebUI',
+  'TabSearchPreload',
+  'WebUIReloadButton',
+  'TopChromeWebUI',
+  'Translate',
+  'OptimizationHints',
+  'OptimizationGuideModelDownloading',
+  'MediaRouter',
+  'DialMediaRouteProvider',
+  'InterestFeedContentSuggestions',
+  'HeavyAdIntervention',
+  'GlobalMediaControls',
+  'ImprovedCookieControls',
+  'PaintHolding',
+  'PreloadMediaEngagementData',
+  'CalculateNativeWinOcclusion',
+].join(',');
+
+function leanHeadlessFlags() {
+  if (process.env.SURF_LEAN === '0') return [];
+  const flags = [
+    '--disable-component-extensions-with-background-pages',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-client-side-phishing-detection',
+    '--disable-default-apps',
+    '--disable-domain-reliability',
+    '--disable-breakpad',
+    '--disable-crash-reporter',
+    '--metrics-recording-only',
+    '--no-pings',
+    '--disable-hang-monitor',
+    '--disable-ipc-flooding-protection',
+    '--disk-cache-size=1048576',
+    '--media-cache-size=1',
+    '--renderer-process-limit=1',
+    '--disable-site-isolation-trials',
+    '--enable-features=NetworkServiceInProcess2',
+    `--disable-features=${LEAN_DISABLE_FEATURES}`,
+    '--js-flags=--lite-mode --optimize-for-size',
+  ];
+  if (process.env.SURF_GPU !== '1') {
+    flags.push('--in-process-gpu', '--disable-gpu');
+  }
+  return flags;
+}
 
 // A port nobody holds right now. Tiny race until Chrome binds it; launch retries on failure.
 const freePort = () => new Promise((resolve, reject) => {
@@ -557,7 +620,8 @@ export class Session {
     if (!headed) {
       args.push('--headless=new', '--hide-scrollbars', '--mute-audio',
         `--window-size=${VIEW.w + FRAME[0]},${VIEW.h + FRAME[1]}`,
-        SCREEN); // headless reports an 800x600 monitor otherwise
+        SCREEN, // headless reports an 800x600 monitor otherwise
+        ...leanHeadlessFlags());
       const v = chromeVersion(exe);
       if (v) args.push(`--user-agent=${headlessUA(v)}`);
       this.ua = v ? uaOverride(v) : null;

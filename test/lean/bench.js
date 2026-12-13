@@ -48,7 +48,15 @@ function readJSON(f) {
 function execCli(home, args, { rust = false, extraEnv = {}, timeoutMs = 60000 } = {}) {
   const file = rust && HAS_RUST ? RUST_CLI : process.execPath;
   const pre = rust && HAS_RUST ? [] : [NODE_CLI];
-  const env = { ...process.env, SURF_HOME: home, SURF_SESSION: '', SURF_PROFILE: '', SURF_IDLE_MINUTES: '0', ...extraEnv };
+  const env = {
+    ...process.env,
+    SURF_HOME: home,
+    SURF_DAEMON: path.join(ROOT, 'src', 'daemon.js'),
+    SURF_SESSION: '',
+    SURF_PROFILE: '',
+    SURF_IDLE_MINUTES: '0',
+    ...extraEnv,
+  };
   return new Promise((resolve) => {
     const t0 = performance.now();
     let out = '', err = '', done = false;
