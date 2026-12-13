@@ -8,7 +8,7 @@ Remote mode lets one person watch and drive surf's browser from a phone, and let
 
 | Piece | Where | Job |
 |---|---|---|
-| Site | Vercel project `surf-remote`, `site/` | Google sign-in, dashboard, live view page, pairing, push, takeover log |
+| Site | Vercel project `surf-remote`, `site/`, deploys on every push to master that changes `site/` | Google sign-in, dashboard, live view page, pairing, push, takeover log |
 | Database | Convex project `surf-remote` (team moxel), `site/convex/` | accounts, members, devices, pairings, takeovers, audit, push subscriptions |
 | Connector | `src/remote/connector.js`, one per computer | heartbeat to the site, checks live tokens, relays the phone's socket to the right profile daemon |
 | Tunnel | `src/remote/tunnel.js` | Tailscale Funnel on 8443, cloudflared quick tunnel as fallback |

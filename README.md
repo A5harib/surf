@@ -139,6 +139,7 @@ How it stays private:
 - The connector on the computer listens on 127.0.0.1 and refuses anything without a live token signed by the site for that computer. A token lasts 90 seconds, works once, and only from the site's own pages. Eight bad tokens from one address lock it out for 15 minutes.
 - Chrome's debugging port stays on 127.0.0.1 and never goes through the tunnel.
 - Secrets live in Doppler (`html-2`, config `prd_surf-remote`). `scripts/site-env.sh` copies them into the Vercel project.
+- Vercel builds the site from GitHub. A push to master that changes `site/` deploys to production. Other pushes skip the build.
 
 `docs/remote/` has phone screenshots and the design notes. `node test/remote/run.js` tests the security rules locally. `doppler run -p html-2 -c prd_surf-remote -- node test/remote/e2e.mjs` runs the whole flow against the real site from a phone-sized browser.
 
