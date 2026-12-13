@@ -35,16 +35,6 @@ function profileNameFromHome(home) {
 }
 const PROFILE_NAME = profileNameFromHome(HOME);
 
-// Optional v2 companion modules: missing or broken ones never stop the daemon booting.
-const optional = (f) => import(f).catch(() => ({}));
-const policyMod = await optional('./policy.js');
-const syncMod = await optional('./sync.js');
-const bundleMod = await optional('./bundle.js');
-const approveMod = await optional('./approve.js');
-// Remote mode (src/remote/): the live view socket, and a guard that keeps surf's own browser off the surf site.
-const remoteView = await optional('./remote/view.js');
-const remoteCfg = await optional('./remote/config.js');
-
 // ---- one daemon per home ----------------------------------------------------
 // Two clients can start at once and both spawn us. The lock file is created with 'wx' (atomic),
 // so exactly one wins; the loser exits quietly and its client keeps polling daemon.json.
@@ -88,8 +78,45 @@ const pipePath = pipePathFor(HOME);
 // Each agent id gets its own tabs and lane; requests with no id share one lane, the old single queue.
 const agents = new Agents(session, { idleMs: (agentIdleMin > 0 ? agentIdleMin : 5) * 60000, home: HOME });
 session._agents = agents;
-remoteView.init?.({ session, agents, profile: PROFILE_NAME });
-const remoteBusy = () => !!remoteView.busy?.();
+
+// Lazy companion modules: zero startup parse/allocation cost when unused.
+const optional = (f) => import(f).catch(() => ({}));
+const modCache = {};
+const loadMod = (key, file) => (modCache[key] ||= optional(file));
+const baseHomeOf = (h) => {
+  const norm = path.resolve(h);
+  const p = path.basename(path.dirname(norm));
+  return (p === 'profiles' || p === 'sessions') ? path.dirname(path.dirname(norm)) : norm;
+};
+const BASE_HOME = baseHomeOf(HOME);
+const hasPolicyFile = () => fs.existsSync(path.join(HOME, 'profile.json'));
+const hasSyncConfig = () => !!(
+  process.env.SURF_SYNC_BACKEND || process.env.SURF_SYNC_SUPABASE_URL || process.env.SURF_SYNC_DIR || process.env.SURF_SYNC_URL
+  || fs.existsSync(path.join(HOME, 'sync.json'))
+  || (BASE_HOME !== HOME && fs.existsSync(path.join(BASE_HOME, 'sync.json')))
+);
+const hasRemoteFile = () => fs.existsSync(path.join(BASE_HOME, 'remote.json')) || fs.existsSync(path.join(BASE_HOME, 'remote-run.json'));
+
+let remoteViewMod = null;
+let remoteCfgMod = null;
+async function getRemoteView() {
+  if (!remoteViewMod) {
+    remoteViewMod = await loadMod('remoteView', './remote/view.js');
+    remoteViewMod.init?.({ session, agents, profile: PROFILE_NAME });
+  }
+  return remoteViewMod;
+}
+async function getRemoteCfg() {
+  if (!remoteCfgMod) remoteCfgMod = await loadMod('remoteCfg', './remote/config.js');
+  return remoteCfgMod;
+}
+const remoteBusy = () => !!remoteViewMod?.busy?.();
+
+// Always-ready: start Chrome NOW, overlapping with socket bind and any companion checks.
+let earlyLaunch = null;
+if (!process.env.SURF_LAZY) {
+  earlyLaunch = session.ensure().catch((e) => console.log(stamp(), 'early launch failed:', e.message));
+}
 
 let lastActive = Date.now();
 let inflight = 0;
@@ -105,13 +132,14 @@ const guardedContexts = new WeakSet();
 const remoteGuarded = new WeakSet();
 let remoteOrigins = { at: 0, set: new Set() };
 function remoteBlocked(url) {
+  if (!remoteCfgMod) return false;
   if (Date.now() - remoteOrigins.at > 3000) {
     const set = new Set();
     try {
-      const base = remoteCfg.baseOf(HOME);
-      const site = remoteCfg.siteOrigin(base);
+      const base = remoteCfgMod.baseOf(HOME);
+      const site = remoteCfgMod.siteOrigin(base);
       if (site) set.add(site);
-      const run = remoteCfg.readRun(base);
+      const run = remoteCfgMod.readRun(base);
       if (run?.tunnel) set.add(new URL(run.tunnel).origin);
     } catch {}
     remoteOrigins = { at: Date.now(), set };
@@ -148,28 +176,34 @@ function recordCrash(reason) {
 
 async function ensureContextHooks() {
   const ctx = session.context;
-  if (ctx && !guardedContexts.has(ctx) && policyMod.installDomainGuard) {
-    let shouldInstall = true;
-    if (typeof policyMod.loadPolicy === 'function') {
-      try {
-        const pol = policyMod.loadPolicy(HOME);
-        const allow = Array.isArray(pol?.allow_domains) && pol.allow_domains.length > 0;
-        const deny = Array.isArray(pol?.deny_domains) && pol.deny_domains.length > 0;
-        shouldInstall = allow || deny;
-      } catch {
-        shouldInstall = true;
+  if (ctx && !guardedContexts.has(ctx) && hasPolicyFile()) {
+    const policyMod = await loadMod('policy', './policy.js');
+    if (policyMod.installDomainGuard) {
+      let shouldInstall = true;
+      if (typeof policyMod.loadPolicy === 'function') {
+        try {
+          const pol = policyMod.loadPolicy(HOME);
+          const allow = Array.isArray(pol?.allow_domains) && pol.allow_domains.length > 0;
+          const deny = Array.isArray(pol?.deny_domains) && pol.deny_domains.length > 0;
+          shouldInstall = allow || deny;
+        } catch {
+          shouldInstall = true;
+        }
       }
-    }
-    if (shouldInstall) {
-      guardedContexts.add(ctx);
-      try { await policyMod.installDomainGuard(ctx, HOME); } catch (e) {
-        if (debug) console.log(stamp(), 'installDomainGuard failed:', e?.message || e);
+      if (shouldInstall) {
+        guardedContexts.add(ctx);
+        try { await policyMod.installDomainGuard(ctx, HOME); } catch (e) {
+          if (debug) console.log(stamp(), 'installDomainGuard failed:', e?.message || e);
+        }
       }
     }
   }
-  if (ctx && !remoteGuarded.has(ctx) && remoteCfg.connectorFor?.(HOME)) {
-    remoteGuarded.add(ctx);
-    try { await ctx.route(remoteBlocked, (route) => { emit('remote-blocked', { url: route.request().url() }); return route.abort('blockedbyclient').catch(() => {}); }); } catch {}
+  if (ctx && !remoteGuarded.has(ctx) && hasRemoteFile()) {
+    const remoteCfg = await getRemoteCfg();
+    if (remoteCfg.connectorFor?.(HOME)) {
+      remoteGuarded.add(ctx);
+      try { await ctx.route(remoteBlocked, (route) => { emit('remote-blocked', { url: route.request().url() }); return route.abort('blockedbyclient').catch(() => {}); }); } catch {}
+    }
   }
   const b = session.browser;
   if (b && !watchedBrowsers.has(b)) {
@@ -183,6 +217,8 @@ async function ensureContextHooks() {
 let pullPromise = null;
 async function safeAutoPull() {
   if (didAutoPull) return;
+  if (!hasSyncConfig()) { didAutoPull = true; return; }
+  const syncMod = await loadMod('sync', './sync.js');
   if (!syncMod.autoPull) { didAutoPull = true; return; }
   if (!pullPromise) {
     pullPromise = (async () => {
@@ -204,6 +240,8 @@ async function safeAutoPull() {
 }
 
 async function safeAutoPush({ timeoutMs = 15000, ensureIfNeeded = false } = {}) {
+  if (!hasSyncConfig()) return;
+  const syncMod = await loadMod('sync', './sync.js');
   if (!syncMod.autoPush) return;
   if (syncMod.isConfigured && !syncMod.isConfigured(HOME)) return;
   try {
@@ -357,9 +395,12 @@ async function execOne(c, s) {
     if (!didAutoPull && !SKIP_PULL_CMDS.has(c.cmd) && !SKIP_PULL_CMDS.has(canon)) {
       await safeAutoPull();
     }
-  } else if (canon === 'show' && !didAutoPull && syncMod.isConfigured?.(HOME)) {
-    // Pull synced sessions into the profile before opening Chrome for the person.
-    await safeAutoPull();
+  } else if (canon === 'show' && !didAutoPull && hasSyncConfig()) {
+    const syncMod = await loadMod('sync', './sync.js');
+    if (syncMod.isConfigured?.(HOME)) {
+      // Pull synced sessions into the profile before opening Chrome for the person.
+      await safeAutoPull();
+    }
   }
 
   if (s.agent && needsBrowser) await s.page(); // an agent's first browser command opens its own tab
@@ -401,35 +442,41 @@ async function execAll(cmds, s = session, opts = {}) {
     try {
       if (runCtx?.aborted) throw Object.assign(new Error(`agent "${s.agent || 'default'}" was killed`), { code: 'SURF_AGENT_KILLED' });
 
-      // Optional policy guard before execution.
-      if (policyMod.checkPolicy) {
-        let currentUrl = '';
-        try { if (s.current && !s.current.isClosed()) currentUrl = s.current.url(); } catch {}
-        const pol = await policyMod.checkPolicy({
-          home: HOME,
-          agent: s.agent || '',
-          cmd: c.cmd,
-          args: c.args || [],
-          flags: c.flags || {},
-          capToken,
-          currentUrl,
-        });
-        if (pol && pol.allowed === false) {
-          throw new Error(pol.reason || pol.error || `command "${c.cmd}" blocked by policy`);
-        }
-        if (pol && pol.requireGate && approveMod.createGate) {
-          const gateId = c.flags?.['gate-id'] || c.flags?.['approval-id'] || '';
-          if (gateId && approveMod.consumeApproval) {
-            await approveMod.consumeApproval({ home: HOME, id: String(gateId), cmd: c.cmd, target: (c.args || [])[0] || '' });
-          } else {
-            const g = await approveMod.createGate(s, {
-              level: pol.requireGate.level || 'confirm',
-              cmd: c.cmd,
-              target: (c.args || [])[0] || '',
-              note: `policy confirm_before (${pol.requireGate.rule || c.cmd})`,
-              home: HOME,
-            });
-            throw new Error(`approval required (${g.level}): gate ${g.id} created${g.shotPath ? ` (preview: ${g.shotPath})` : ''}. Approve then re-run with --gate-id ${g.id}`);
+      // Optional policy guard before execution (only load policy.js when profile.json exists).
+      if (hasPolicyFile()) {
+        const policyMod = await loadMod('policy', './policy.js');
+        if (policyMod.checkPolicy) {
+          let currentUrl = '';
+          try { if (s.current && !s.current.isClosed()) currentUrl = s.current.url(); } catch {}
+          const pol = await policyMod.checkPolicy({
+            home: HOME,
+            agent: s.agent || '',
+            cmd: c.cmd,
+            args: c.args || [],
+            flags: c.flags || {},
+            capToken,
+            currentUrl,
+          });
+          if (pol && pol.allowed === false) {
+            throw new Error(pol.reason || pol.error || `command "${c.cmd}" blocked by policy`);
+          }
+          if (pol && pol.requireGate) {
+            const approveMod = await loadMod('approve', './approve.js');
+            if (approveMod.createGate) {
+              const gateId = c.flags?.['gate-id'] || c.flags?.['approval-id'] || '';
+              if (gateId && approveMod.consumeApproval) {
+                await approveMod.consumeApproval({ home: HOME, id: String(gateId), cmd: c.cmd, target: (c.args || [])[0] || '' });
+              } else {
+                const g = await approveMod.createGate(s, {
+                  level: pol.requireGate.level || 'confirm',
+                  cmd: c.cmd,
+                  target: (c.args || [])[0] || '',
+                  note: `policy confirm_before (${pol.requireGate.rule || c.cmd})`,
+                  home: HOME,
+                });
+                throw new Error(`approval required (${g.level}): gate ${g.id} created${g.shotPath ? ` (preview: ${g.shotPath})` : ''}. Approve then re-run with --gate-id ${g.id}`);
+              }
+            }
           }
         }
       }
@@ -505,9 +552,12 @@ async function execAll(cmds, s = session, opts = {}) {
         emit('timeout', { agent: s.agent || '', cmd: c.cmd, ms });
       }
       let errMsg = (e?.message || String(e)).split('\n')[0];
-      if (bundleMod.writeBundle && !c.flags?.['secret-file']) {
-        const b = await race(bundleMod.writeBundle(s, { cmd: c.cmd, args: c.args || [], error: errMsg, home: HOME }), 4000).catch(() => null);
-        if (b) errMsg += ` [bundle: ${b}]`;
+      if (!c.flags?.['secret-file']) {
+        const bundleMod = await loadMod('bundle', './bundle.js');
+        if (bundleMod.writeBundle) {
+          const b = await race(bundleMod.writeBundle(s, { cmd: c.cmd, args: c.args || [], error: errMsg, home: HOME }), 4000).catch(() => null);
+          if (b) errMsg += ` [bundle: ${b}]`;
+        }
       }
       results.push({ ok: false, error: errMsg, ms });
       emit('command', { agent: s.agent || '', cmd: c.cmd, ok: false, ms, error: errMsg });
@@ -555,7 +605,8 @@ async function handleRequest(req, res) {
   }
 
   if (pathname === '/remote/state') {
-    const body = JSON.stringify(remoteView.summary ? await remoteView.summary() : { browser: 'unknown' });
+    const rv = await getRemoteView();
+    const body = JSON.stringify(rv.summary ? await rv.summary() : { browser: 'unknown' });
     res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return;
@@ -605,13 +656,18 @@ async function handleRequest(req, res) {
 
 const tcpServer = http.createServer(handleRequest);
 // WebSocket upgrades: only /remote, the live view socket for the local connector. Same check as every request.
-tcpServer.on('upgrade', (req, socket, head) => {
-  if (!allowed(req) || (req.url || '').split('?')[0] !== '/remote' || !remoteView.upgrade) {
+tcpServer.on('upgrade', async (req, socket, head) => {
+  if (!allowed(req) || (req.url || '').split('?')[0] !== '/remote') {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    return;
+  }
+  const rv = await getRemoteView();
+  if (!rv.upgrade) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
   }
   lastActive = Date.now();
-  remoteView.upgrade(req, socket, head);
+  rv.upgrade(req, socket, head);
 });
 tcpServer.on('connection', (s) => s.setNoDelay(true)); // small request/response pairs: Nagle would add tens of ms on localhost
 
@@ -645,11 +701,9 @@ writeState();
 emit('daemon-start', { pid: process.pid, port, pipe: pipeReady ? pipePath : null, version: pkgVersion, spec_hash: SPEC_HASH });
 console.log(`${stamp()} surf daemon ${process.pid} on ${port}${pipeReady ? ` (${pipePath})` : ''}`);
 
-// Always-ready: start Chrome now, in parallel with the client's first request, instead of when it lands.
-if (!process.env.SURF_LAZY) {
-  session.ensure()
-    .then(() => ensureContextHooks())
-    .catch((e) => console.log(stamp(), 'early launch failed:', e.message));
+// Wire context hooks once the early Chrome launch finishes.
+if (earlyLaunch) {
+  earlyLaunch.then(() => ensureContextHooks()).catch(() => {});
 }
 
 // Track person-mode window closing so we can trigger optional autoPush after `surf show` closes.
@@ -657,8 +711,8 @@ let wasPerson = false;
 
 // Keep daemon.json honest (a racing client may unlink it just after we wrote it) and enforce idle shutdown.
 // Idle never fires while a visible window is open: that is a person using it.
+const watchdogMs = idleMs > 0 && idleMs < 15000 ? Math.max(500, Math.floor(idleMs / 3)) : 5000;
 setInterval(() => {
-  const st = readJSON(STATE);
   if (down) return; // tearing down: do not resurrect daemon.json
   const personNow = session.personActive();
   if (personNow) wasPerson = true;
@@ -666,10 +720,11 @@ setInterval(() => {
     wasPerson = false;
     Promise.resolve(session.personExit).catch(() => {}).then(() => safeAutoPush({ ensureIfNeeded: true }));
   }
+  const st = readJSON(STATE);
   if (port && (!st || st.pid !== process.pid)) { try { writeState(); } catch {} }
   if (remoteBusy()) lastActive = Date.now();
   if (idleMs && !inflight && !session.headed && !session.person && !session.handoff && !agents.busy() && Date.now() - lastActive >= idleMs) {
     console.log(stamp(), `idle for ${Math.round(idleMs / 60000)} min, shutting down`);
     shutdown();
   }
-}, 1000).unref();
+}, watchdogMs).unref();

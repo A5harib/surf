@@ -78,7 +78,7 @@ impl Daemon {
         spawn(&self.home, &log, lazy)?;
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
-            sleep(Duration::from_millis(25));
+            sleep(Duration::from_millis(10));
             if let Some((st, _)) = self.up() {
                 return Ok(st);
             }
@@ -166,7 +166,8 @@ fn spawn(home: &Path, log: &Path, lazy: bool) -> Res<()> {
     let log_file = OpenOptions::new().create(true).append(true).open(log).map_err(|e| e.to_string())?;
     let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(node());
-    cmd.arg(script)
+    cmd.arg("--max-semi-space-size=2")
+        .arg(script)
         .env("SURF_HOME", home)
         .env("SURF_SESSION", "")
         .env("SURF_PROFILE", "")

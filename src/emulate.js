@@ -31,6 +31,7 @@ let lastSession = null; // for session.ua when a new tab appears
 // Real devices. Safari sends no client hints, so iPhone and iPad carry no userAgentMetadata.
 const IOS = (kind) => `Mozilla/5.0 (${kind}; CPU ${kind === 'iPhone' ? 'iPhone ' : ''}OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1`;
 const ANDROID = (major) => `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Mobile Safari/537.36`;
+globalThis.__surfEmulateLoaded = true;
 export const DEVICES = {
   'iphone 15': { name: 'iPhone 15', width: 393, height: 852, dpr: 3, mobile: true, touch: true, ua: () => IOS('iPhone'), platform: 'iPhone' },
   'iphone se': { name: 'iPhone SE', width: 375, height: 667, dpr: 2, mobile: true, touch: true, ua: () => IOS('iPhone'), platform: 'iPhone' },

@@ -16,6 +16,7 @@
 //         elements a human could never see (see test/fast/results.md).
 
 export const MODES = ['off', 'lite', 'text'];
+globalThis.__surfFastLoaded = true;
 
 // Registrable domains. Each one blocks the domain and all subdomains.
 export const BLOCK_HOSTS = [
