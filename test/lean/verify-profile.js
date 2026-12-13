@@ -153,23 +153,67 @@ async function main() {
       return 'MV3 service worker + popup verified';
     });
 
-    await test('tab lifecycle: 5 cross-origin tabs stay at 4 processes, hibernate, and restore seamlessly', async () => {
+    await test('tab lifecycle: 2 hot tabs ping-pong without reload, older tabs hibernate & restore', async () => {
       must(await surf(H, ['open', `${cluster.origins[0]}/app.html`]), 'open origin 0');
       for (let i = 1; i < 5; i++) {
         must(await surf(H, ['tab', 'new', `${cluster.origins[i]}/app.html`]), `tab new ${i}`);
       }
+      // Mark JS state on tab 4 and tab 5, then verify ping-ponging preserves JS state without reload.
+      must(await surf(H, ['tab', '4']), 'focus tab 4');
+      must(await surf(H, ['eval', 'window.__hotProbe = "tab4-alive"']), 'mark tab 4');
+      must(await surf(H, ['tab', '5']), 'focus tab 5');
+      must(await surf(H, ['eval', 'window.__hotProbe = "tab5-alive"']), 'mark tab 5');
       await new Promise((r) => setTimeout(r, 800));
       const tabsOut = must(await surf(H, ['tabs']), 'tabs');
       const lines = tabsOut.split('\n').filter(Boolean);
       assert(lines.length === 5, `expected 5 tabs, got ${lines.length}`);
-      assert(lines.some((l) => l.includes('[hibernated]')), `expected older background tabs hibernated:\n${tabsOut}`);
+      const hibCount = lines.filter((l) => l.includes('[hibernated]')).length;
+      assert(hibCount === 3, `expected 3 older tabs hibernated (2 hot), got ${hibCount}:\n${tabsOut}`);
+      assert(!lines[3].includes('[hibernated]') && !lines[4].includes('[hibernated]'), `expected tabs 4 & 5 hot:\n${tabsOut}`);
+      const tSw0 = Date.now();
+      must(await surf(H, ['tab', '4']), 'ping-pong to hot tab 4');
+      const swMs = Date.now() - tSw0;
+      const probe4 = must(await surf(H, ['eval', 'window.__hotProbe']), 'read tab 4 probe').trim();
+      assert(probe4 === 'tab4-alive', `hot tab 4 reloaded instead of staying live: ${probe4}`);
       const cs = JSON.parse(fs.readFileSync(path.join(H, 'chrome.json'), 'utf8'));
       const d = JSON.parse(fs.readFileSync(path.join(H, 'daemon.json'), 'utf8'));
       const procSnap = sampleProcs({ profileDir: path.join(H, 'profile'), rootPids: [cs.pid], daemonPid: d.pid });
       assert(procSnap.summary.chromeCount <= 5, `expected <=5 chrome procs, got ${procSnap.summary.chromeCount}`);
       const sw = must(await surf(H, ['tab', '1']), 'switch to hibernated tab 1');
       assert(sw.includes('App Origin 1'), `tab 1 did not restore cleanly: ${sw}`);
-      return `${procSnap.summary.chromeCount} procs, ${procSnap.summary.chromePwsMB} MB Chrome PWS`;
+      return `${procSnap.summary.chromeCount} procs, ${procSnap.summary.chromePwsMB} MB Chrome PWS, hot switch=${swMs}ms`;
+    });
+
+    await test('tab lifecycle: idle hot background tab auto-hibernates after SURF_IDLE_HIBERNATE_MS', async () => {
+      const HI = path.join(tmpBase, 'idle-shrink');
+      fs.mkdirSync(HI, { recursive: true });
+      const surfIdle = (args) => new Promise((resolve) => {
+        execFile(process.execPath, [CLI, ...args, '--json'], {
+          env: { ...process.env, SURF_HOME: HI, SURF_DAEMON: path.join(ROOT, 'src', 'daemon.js'), SURF_SESSION: '', SURF_PROFILE: '', SURF_IDLE_MINUTES: '0', SURF_IDLE_HIBERNATE_MS: '1200' },
+          maxBuffer: 1 << 24,
+          timeout: 60000,
+          windowsHide: true,
+        }, (err, stdout, stderr) => {
+          let r;
+          try { r = JSON.parse(stdout); } catch { r = { ok: false, error: (stderr || stdout || err?.message || 'parse error').slice(0, 200) }; }
+          resolve(r);
+        });
+      });
+      try {
+        must(await surfIdle(['open', `${cluster.origins[0]}/app.html`]), 'open 0');
+        must(await surfIdle(['tab', 'new', `${cluster.origins[1]}/app.html`]), 'tab new 1');
+        // Immediately after open: both tabs stay hot (0 hibernated)
+        await new Promise((r) => setTimeout(r, 450));
+        const before = must(await surfIdle(['tabs']), 'tabs before idle');
+        assert(!before.includes('[hibernated]'), `tab 1 hibernated too early:\n${before}`);
+        // After SURF_IDLE_HIBERNATE_MS elapses: tab 1 shrinks to hibernated
+        await new Promise((r) => setTimeout(r, 1500));
+        const after = must(await surfIdle(['tabs']), 'tabs after idle');
+        assert(after.includes('[hibernated]'), `hot background tab did not auto-hibernate after idle timeout:\n${after}`);
+        return 'hot during grace, auto-hibernated after 1.2s idle';
+      } finally {
+        await surfIdle(['stop']).catch(() => {});
+      }
     });
 
     await surf(H, ['stop']);

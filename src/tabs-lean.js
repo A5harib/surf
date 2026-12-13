@@ -2,16 +2,19 @@
 //
 // Two tiers, both strictly off in headed/person mode and during remote live view:
 //   Tier 1 (lossless): freeze inactive background tabs via CDP Page.setWebLifecycleState('frozen')
-//           + Memory.forciblyPurgeJavaScriptMemory() so background JS timers and CSS animations
-//           consume 0% CPU while preserving 100% of DOM/JS state. Unfreezes in ~1ms on access.
+//           so background JS timers and CSS animations consume 0% CPU while preserving 100% of
+//           DOM/JS state. Unfreezes in ~1ms on access (instant tab switching).
 //   Tier 2 (hibernation): when live tabs exceed SURF_HOT_TABS (default 2, 0 disables), hibernate
 //           the oldest unprotected background tab in place ({ url, title, agent }) and close its
-//           Chrome target to reclaim 100% of renderer RAM. `surf tab <n>` transparently restores
-//           it at the same 1-based slot.
+//           Chrome target to reclaim 100% of renderer RAM. Remaining background tabs in the hot
+//           pool stay frozen for instant switching and auto-hibernate down to 1 tab once untouched
+//           for SURF_IDLE_HIBERNATE_MS (default 30000ms, 0 disables). `surf tab <n>` transparently
+//           restores hibernated tabs at the same 1-based slot.
 //
 // Env knobs:
-//   SURF_TAB_LIFECYCLE=0   disable both tiers
-//   SURF_HOT_TABS=N        max resident tabs before hibernating oldest background tabs (default 2; 0 = never hibernate)
+//   SURF_TAB_LIFECYCLE=0      disable all tiers
+//   SURF_HOT_TABS=N           max resident tabs before hibernating oldest background tabs (default 2; 0 = never hibernate)
+//   SURF_IDLE_HIBERNATE_MS=M  hibernate remaining hot background tabs after M ms untouched (default 30000; 0 = disable)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const restorable = (u) => /^https?:/i.test(u || '');
@@ -19,9 +22,17 @@ const restorable = (u) => /^https?:/i.test(u || '');
 export function hotTabLimit() {
   if (process.env.SURF_TAB_LIFECYCLE === '0') return 0;
   const raw = process.env.SURF_HOT_TABS;
-  if (raw === undefined || raw === '') return 1;
+  if (raw === undefined || raw === '') return 2;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1;
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 2;
+}
+
+export function idleHibernateMs() {
+  if (process.env.SURF_TAB_LIFECYCLE === '0') return 0;
+  const raw = process.env.SURF_IDLE_HIBERNATE_MS;
+  if (raw === undefined || raw === '') return 30000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 30000;
 }
 
 export function lifecycleEnabled() {
@@ -43,13 +54,16 @@ export class TabLifecycle {
     this.busy = false;
     this.reconcileTimer = null;
     this.idleAnimTimer = null;
+    this.idleHibernateTimer = null;
   }
 
   reset() {
     clearTimeout(this.reconcileTimer);
     clearTimeout(this.idleAnimTimer);
+    clearTimeout(this.idleHibernateTimer);
     this.reconcileTimer = null;
     this.idleAnimTimer = null;
+    this.idleHibernateTimer = null;
     this.slots = [];
     this.frozen = new WeakSet();
     this.animPaused = new WeakSet();
@@ -308,6 +322,11 @@ export class TabLifecycle {
       if (liveSlots.length <= 1) return;
 
       const hot = hotTabLimit();
+      const idleMs = idleHibernateMs();
+      const now = Date.now();
+      clearTimeout(this.idleHibernateTimer);
+      this.idleHibernateTimer = null;
+
       // Candidates for hibernation: unprotected, restorable http(s) URL, not a popup with a live opener.
       const candidates = [];
       for (const e of liveSlots) {
@@ -316,18 +335,26 @@ export class TabLifecycle {
         try { url = e.page.url(); } catch { continue; }
         let hasOpener = false;
         try { hasOpener = !!(e.page._opener && !e.page._opener.isClosed()); } catch {}
-        candidates.push({ entry: e, url, hasOpener, used: this.lastUsed.get(e.page) || 0 });
+        candidates.push({ entry: e, url, hasOpener, used: this.lastUsed.get(e.page) || now });
       }
       // Oldest first
       candidates.sort((a, b) => a.used - b.used);
 
       let liveCount = liveSlots.length;
       let hibernatedAny = false;
-      if (hot > 0 && liveCount > hot) {
+      let nextIdleDelay = Infinity;
+      if (hot > 0) {
         const ownerOf = this.s.ownerOf ? (p) => this.s.ownerOf(p) : () => '';
         for (const c of candidates) {
-          if (liveCount <= hot) break;
+          if (liveCount <= 1) break;
           if (!restorable(c.url) || c.hasOpener) continue;
+          const overHot = liveCount > hot;
+          const age = now - c.used;
+          const expired = idleMs > 0 && age >= idleMs;
+          if (!overHot && !expired) {
+            if (idleMs > 0) nextIdleDelay = Math.min(nextIdleDelay, idleMs - age);
+            continue;
+          }
           const p = c.entry.page;
           if (p.isClosed()) continue;
           let title = this.titles.get(p) || '';
@@ -350,6 +377,15 @@ export class TabLifecycle {
           liveCount--;
           hibernatedAny = true;
         }
+      }
+
+      // Schedule a low-priority timer to hibernate remaining hot background tabs once they go stale.
+      if (Number.isFinite(nextIdleDelay) && nextIdleDelay < Infinity) {
+        this.idleHibernateTimer = setTimeout(() => {
+          this.idleHibernateTimer = null;
+          this.reconcile().catch(() => {});
+        }, Math.max(50, nextIdleDelay + 50));
+        this.idleHibernateTimer.unref();
       }
 
       // Freeze any remaining inactive background tabs (Tier 1), skipping tabs that share an origin
@@ -398,12 +434,16 @@ export class TabLifecycle {
     this.lastUsed.set(page, Date.now());
     await page.goto(entry.url, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
     if (entry.title) this.titles.set(page, entry.title);
+    this.s.onTabsChanged?.();
     return page;
   }
 
   removeEntry(entry) {
     const i = this.slots.indexOf(entry);
-    if (i >= 0) this.slots.splice(i, 1);
+    if (i >= 0) {
+      this.slots.splice(i, 1);
+      this.s.onTabsChanged?.();
+    }
   }
 
   clearAgent(agent = '') {

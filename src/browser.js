@@ -346,6 +346,8 @@ export class Session {
   // commands.js assigns s.current directly; the setter keeps the "which tab" bookmark fresh.
   get current() { return this._cur; }
   set current(p) {
+    const prev = this._cur;
+    if (prev && prev !== p && !prev.isClosed()) this.lifecycle.touch(prev);
     this._cur = p;
     this.lifecycle.touch(p);
     this.lifecycle.wake(p).catch(() => {});
