@@ -28,7 +28,14 @@ const BASE = baseDir();
 const F = files(BASE);
 const VERSION = (() => { try { return JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version; } catch { return '0'; } })();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const log = (...a) => console.log(`[${new Date().toISOString()}]`, ...a);
+const logToFile = process.argv.includes('--log');
+const log = (...a) => {
+  const line = `[${new Date().toISOString()}] ${a.map((x) => (typeof x === 'string' ? x : String(x))).join(' ')}\n`;
+  if (logToFile) {
+    try { fs.appendFileSync(F.log, line); return; } catch {}
+  }
+  process.stdout.write(line);
+};
 
 export const BEAT_MS = 20000;
 export const BACKOFF_BASE_MS = 2000;

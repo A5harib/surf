@@ -133,6 +133,7 @@ async function boot() {
       note.className = 'note ok';
       note.textContent = `Paired "${r.name}". It shows up above once it comes online.`;
       $('code').value = '';
+      if (location.hash === '#pair') history.replaceState(null, '', '/');
       setTimeout(load, 2500);
     } catch (err) { note.className = 'note bad'; note.textContent = err.message; }
   };

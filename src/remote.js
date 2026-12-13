@@ -42,12 +42,50 @@ function openUrl(url) {
   } catch { return false; }
 }
 
+function vbsQuote(s) {
+  return '"' + String(s).replace(/"/g, '""') + '"';
+}
+
+// On Windows, shells and agent harnesses often wrap child processes in a Job Object that kills
+// descendants when the shell exits, even with Node's { detached: true }. Delegating through the
+// desktop explorer.exe spawns the connector under the user's desktop session so it survives exits.
+async function startViaExplorer(args) {
+  const vbs = path.join(BASE, `remote-launch-${process.pid}.vbs`);
+  const cmd = [process.execPath, ...args, '--log'].map((a) => `"${String(a).replace(/"/g, '\\"')}"`).join(' ');
+  const body = [
+    'Set sh = CreateObject("WScript.Shell")',
+    'Set env = sh.Environment("Process")',
+    `env("SURF_HOME") = ${vbsQuote(path.resolve(BASE))}`,
+    `sh.Run ${vbsQuote(cmd)}, 0, False`,
+    '',
+  ].join('\r\n');
+  fs.writeFileSync(vbs, body, { encoding: 'utf8', mode: 0o600 });
+  try {
+    const p = spawn('explorer.exe', [vbs], { detached: true, stdio: 'ignore', windowsHide: true });
+    p.unref();
+    for (let i = 0; i < 120; i++) {
+      await sleep(100);
+      const r = readRun(BASE);
+      if (r) return r;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    try { fs.unlinkSync(vbs); } catch {}
+  }
+}
+
 async function startConnector(flags) {
   const run = readRun(BASE);
   if (run) return run;
   const args = [CONNECTOR];
   for (const k of ['tunnel', 'port', 'public-url']) if (typeof flags[k] === 'string') args.push(`--${k}`, flags[k]);
   fs.mkdirSync(BASE, { recursive: true });
+  if (process.platform === 'win32' && !flags['no-explorer']) {
+    const viaDesktop = await startViaExplorer(args);
+    if (viaDesktop) return viaDesktop;
+  }
   const logFd = fs.openSync(F.log, 'a');
   const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', logFd, logFd], windowsHide: true, env: { ...process.env, SURF_HOME: BASE } });
   child.unref();
