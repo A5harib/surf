@@ -45,6 +45,13 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 .dname { font-weight: 700; font-size: 16px; }
 .profile { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
 .profile .pname { font-weight: 650; }
+.more { border-top: 1px solid var(--line); margin-top: 12px; }
+.more > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 2px; color: var(--muted); font-size: 14px; cursor: pointer; list-style: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary::after { content: ""; margin-left: auto; width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-2px) rotate(45deg); transition: transform .15s; }
+.more[open] > summary::after { transform: translateY(2px) rotate(-135deg); }
+.more > summary:hover, .more > summary:focus-visible { color: var(--text); outline: none; }
+.more > .profile:first-of-type { margin-top: 0; }
 .tag { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 99px; background: var(--panel2); color: var(--muted); border: 1px solid var(--line); }
 .tag.run { color: var(--ok); border-color: #2c5a43; }
 .tag.amber { color: var(--amber); border-color: #5e4b1d; }

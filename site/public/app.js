@@ -12,13 +12,13 @@ const liveLink = (deviceId, profile, takeover) => '/live.html?device=' + encodeU
 
 function renderNeeds(takeovers) {
   const open = takeovers.filter((t) => t.status === 'open');
-  $('needs').innerHTML = open.length ? '<h2>Needs you</h2>' + open.map((t) => `
+  setHtml($('needs'), open.length ? '<h2>Needs you</h2>' + open.map((t) => `
     <div class="card need">
       <div class="msg">${esc(t.msg)}</div>
       <div class="meta">${esc(t.device)} · ${esc(t.profile)}${t.agent ? ' · agent ' + esc(t.agent) : ''} · ${ago(t.startedAt)}</div>
       ${t.tabUrl ? `<div class="meta">${esc(hostOf(t.tabUrl))}</div>` : ''}
       <div class="actions"><a class="btn primary" href="${liveLink(t.deviceId, t.profile, t.id)}">Take over</a></div>
-    </div>`).join('') : '';
+    </div>`).join('') : '');
 }
 
 function renderProfile(d, p) {
@@ -39,11 +39,20 @@ function renderProfile(d, p) {
 }
 
 let pairToggled = false;
+// Devices whose "more profiles" list is open. The poll redraws the cards, so the open state lives here, not in the DOM.
+const openMore = new Set();
+// Only touch the DOM when the markup changed, so a redraw never eats a tap or resets an open list.
+function setHtml(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
+// A redraw between pointerdown and click swaps the element under the finger and the tap is lost. Hold redraws while pressed.
+let pressing = false;
+addEventListener('pointerdown', () => { pressing = true; }, true);
+for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => setTimeout(() => { pressing = false; }, 300), true);
+
 function renderDevices(devices) {
   const pairBox = $('pairdetails');
   if (pairBox && !pairToggled) pairBox.open = !devices.length || location.hash === '#pair';
-  if (!devices.length) { $('devices').innerHTML = '<div class="empty">No computers yet. Pair one below.</div>'; return; }
-  $('devices').innerHTML = devices.map((d) => {
+  if (!devices.length) { setHtml($('devices'), '<div class="empty">No computers yet. Pair one below.</div>'); return; }
+  setHtml($('devices'), devices.map((d) => {
     const ps = (d.status?.profiles || []).slice().sort((a, b) => (b.running - a.running) || a.name.localeCompare(b.name));
     const shown = ps.filter((p) => p.running || p.name === 'default');
     const rest = ps.length - shown.length;
@@ -52,10 +61,10 @@ function renderDevices(devices) {
         <span class="meta">${d.online ? 'online' : 'offline, seen ' + ago(d.lastSeen)}</span>
         <button class="btn small danger" data-remove="${esc(d.id)}" data-name="${esc(d.name)}">Remove</button></div>
       ${d.online ? shown.map((p) => renderProfile(d, p)).join('') : ''}
-      ${d.online && rest > 0 ? `<details class="profile"><summary class="meta">${rest} more profile${rest === 1 ? '' : 's'}, not running</summary>${ps.filter((p) => !shown.includes(p)).map((p) => renderProfile(d, p)).join('')}</details>` : ''}
+      ${d.online && rest > 0 ? `<details class="more" data-more="${esc(d.id)}"${openMore.has(d.id) ? ' open' : ''}><summary>${rest} more profile${rest === 1 ? '' : 's'}, not running</summary>${ps.filter((p) => !shown.includes(p)).map((p) => renderProfile(d, p)).join('')}</details>` : ''}
       ${!d.online ? '<div class="note">Offline. It reconnects automatically when online, or run <code>surf remote start</code> on it (enable login startup with <code>surf remote autostart on</code>).</div>' : ''}
     </div>`;
-  }).join('');
+  }).join(''));
 }
 
 function renderLog(rows) {
@@ -71,6 +80,7 @@ function renderLog(rows) {
 async function load() {
   try {
     const [d, t] = await Promise.all([api('devices'), api('takeovers')]);
+    if (pressing) return;
     renderNeeds(t.takeovers);
     renderDevices(d.devices);
     renderLog(t.takeovers);
@@ -154,6 +164,12 @@ async function boot() {
     setTimeout(load, 1200);
   });
   $('pairdetails')?.addEventListener('click', (e) => { if (e.target.closest('summary')) pairToggled = true; });
+  // toggle does not bubble, so listen in the capture phase.
+  document.addEventListener('toggle', (e) => {
+    const id = e.target.dataset?.more;
+    if (id === undefined) return;
+    if (e.target.open) openMore.add(id); else openMore.delete(id);
+  }, true);
   if (location.hash === '#pair') { const pb = $('pairdetails'); if (pb) pb.open = true; $('pair').scrollIntoView(); $('code').focus(); }
   pushState().catch(() => {});
   await load();
