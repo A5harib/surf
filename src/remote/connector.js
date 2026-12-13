@@ -128,6 +128,14 @@ export function listProfiles(base = BASE) {
   try { for (const d of fs.readdirSync(path.join(base, 'profiles'), { withFileTypes: true })) if (d.isDirectory() && NAME_RE.test(d.name)) names.push(d.name); } catch {}
   return names;
 }
+// When a profile was last used: the newest of the files its daemon writes. A running one is in use now.
+export function lastUsedOf(name) {
+  let t = 0;
+  for (const f of ['daemon.log', 'daemon.json', 'agent-tabs.json', 'sync-state.json']) {
+    try { t = Math.max(t, fs.statSync(path.join(profileHome(name), f)).mtimeMs); } catch {}
+  }
+  return Math.round(t);
+}
 const pathsOf = (name) => { const home = profileHome(name); return { name, home, state: path.join(home, 'daemon.json'), log: path.join(home, 'daemon.log') }; };
 const liveState = (name) => { const st = readState(pathsOf(name)); return st && st.port && alive(st.pid) ? st : null; };
 
@@ -321,7 +329,7 @@ export async function run({
         let sum = null;
         if (st) { sum = await daemonGet(st, '/remote/state').catch(() => null); if (sum) watch(name, st); }
         if (sum) for (const t of sum.takeovers || []) reportStart(name, t); // one that began before we were listening
-        profiles.push({ name, running: !!sum, ...(sum || { browser: 'stopped', tabs: [], agents: [], takeovers: [] }), activity: activity.get(name) || [] });
+        profiles.push({ name, running: !!sum, lastUsed: sum ? Date.now() : lastUsedOf(name), ...(sum || { browser: 'stopped', tabs: [], agents: [], takeovers: [] }), activity: activity.get(name) || [] });
       }
       await site('device/heartbeat', { status: { tunnel: tunnelUrl, version: VERSION, host: os.hostname(), platform: process.platform, profiles, at: Date.now() } });
     })().finally(() => { beating = null; });

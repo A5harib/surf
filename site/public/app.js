@@ -53,7 +53,7 @@ function renderDevices(devices) {
   if (pairBox && !pairToggled) pairBox.open = !devices.length || location.hash === '#pair';
   if (!devices.length) { setHtml($('devices'), '<div class="empty">No computers yet. Pair one below.</div>'); return; }
   setHtml($('devices'), devices.map((d) => {
-    const ps = (d.status?.profiles || []).slice().sort((a, b) => (b.running - a.running) || a.name.localeCompare(b.name));
+    const ps = (d.status?.profiles || []).slice().sort((a, b) => (b.running - a.running) || ((b.lastUsed || 0) - (a.lastUsed || 0)) || a.name.localeCompare(b.name));
     const shown = ps.filter((p) => p.running || p.name === 'default');
     const rest = ps.length - shown.length;
     return `<div class="card">
