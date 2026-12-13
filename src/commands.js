@@ -1,9 +1,9 @@
 // Every CLI verb. Each handler gets (session, args, flags) and returns a string
 // (printed as-is) or an object (printed as JSON). Throw to report an error.
 //
-// This file is only the dispatcher. Handlers live in src/commands/*.js, one file per group, with shared
-// state and helpers in src/commands/shared.js. A new command group is a new file in src/commands/ listed in
-// LANES below: it never needs an edit anywhere else in this file.
+// Core groups load eagerly; optional feature modules and lanes load lazily on first
+// invocation of any command they own, while keeping `commands`, `ALIASES`, `NO_BROWSER`
+// and `READS` complete synchronously (so spec checks and daemon routing see every verb).
 import { registry, hookContext, settled, survive, liveRun } from './commands/shared.js';
 import { restoreKept } from './commands/handoff.js';
 import * as nav from './commands/nav.js';
@@ -12,48 +12,68 @@ import * as acts from './commands/act.js';
 import * as shot from './commands/shot.js';
 import * as wait from './commands/wait.js';
 import * as handoff from './commands/handoff.js';
-
-// Sibling modules are optional: a missing or broken one must not stop the daemon booting.
-// Defined here, not imported: import() resolves paths against the file it is written in.
-const optional = (f) => import(f).catch(() => ({}));
-const { visionCommands } = await optional('./vision.js');
 import { extCommands } from './extensions.js';
-const { fastCommands } = await optional('./fast.js');
-// Feature modules, each owns its file and exports one handler map.
-const { netCommands } = await optional('./net.js');
-const { stateCommands } = await optional('./state.js');
-const { emulateCommands } = await optional('./emulate.js');
-const { readCommands } = await optional('./reads.js');
 
-// Command group modules that may or may not exist yet. Each one drops a file in src/commands/ and exports:
-//   commands   { name: async (s, args, flags) => string | object }   required
-//   aliases    { alias: name }                                         optional
-//   noBrowser  [name, ...]   answered without launching a browser      optional
-//   reads      [name, ...]   safe to re-run when the page navigates     optional
-const LANES = ['sync', 'fetch', 'auth', 'login', 'run', 'gate', 'doctor', 'agents-cmd'];
-const lanes = await Promise.all(LANES.map((n) => optional(`./commands/${n}.js`)));
-
-// Core groups first, then the feature modules, then the lanes: a later map wins on a name clash.
 export const commands = registry;
-Object.assign(commands, nav.commands, reads.commands, acts.commands, shot.commands, wait.commands, handoff.commands);
-// Vision (marks, clickxy, at) and fast mode (fast) live in their own modules.
-Object.assign(commands, visionCommands, fastCommands, netCommands, stateCommands, emulateCommands, readCommands, extCommands);
-for (const m of lanes) Object.assign(commands, m.commands);
+Object.assign(commands, nav.commands, reads.commands, acts.commands, shot.commands, wait.commands, handoff.commands, extCommands);
+
+// Lazy-loaded feature modules and command lanes: [modulePath, exportKey, commandNames].
+const LAZY_SPECS = [
+  ['./vision.js', 'visionCommands', ['marks', 'clickxy', 'at']],
+  ['./fast.js', 'fastCommands', ['fast']],
+  ['./net.js', 'netCommands', ['route', 'routes', 'unroute', 'body', 'har', 'request']],
+  ['./state.js', 'stateCommands', ['state', 'cookie-set', 'cookie-rm', 'storage-set', 'storage-rm', 'storage-clear']],
+  ['./emulate.js', 'emulateCommands', ['device', 'geolocation', 'permissions', 'timezone', 'locale', 'offline', 'media', 'emulate', 'geo']],
+  ['./reads.js', 'readCommands', ['get', 'is', 'count']],
+  ['./commands/sync.js', 'commands', ['sync']],
+  ['./commands/fetch.js', 'commands', ['fetch']],
+  ['./commands/auth.js', 'commands', ['auth']],
+  ['./commands/login.js', 'commands', ['login']],
+  ['./commands/run.js', 'commands', ['run', 'act']],
+  ['./commands/gate.js', 'commands', ['gate']],
+  ['./commands/doctor.js', 'commands', ['doctor']],
+  ['./commands/agents-cmd.js', 'commands', ['agents', 'kill-agent']],
+];
+
+const loadedMods = new Map();
+async function loadLazy(modPath, exportKey) {
+  let p = loadedMods.get(modPath);
+  if (!p) {
+    p = import(modPath).then((mod) => {
+      const map = mod[exportKey] || {};
+      Object.assign(commands, map);
+      return map;
+    });
+    loadedMods.set(modPath, p);
+  }
+  return p;
+}
+
+for (const [modPath, exportKey, names] of LAZY_SPECS) {
+  for (const n of names) {
+    if (Object.hasOwn(commands, n)) continue;
+    commands[n] = async (s, args, flags) => {
+      const map = await loadLazy(modPath, exportKey);
+      const fn = map[n];
+      if (!fn) throw new Error(`command "${n}" is unavailable in ${modPath}`);
+      return fn(s, args, flags);
+    };
+  }
+}
 
 // Reads that can lose their context to a navigation. Actions are not here: repeating a click is not safe.
 export const READS = new Set(['snap', 'text', 'html', 'find', 'links', 'eval', 'get', 'is', 'count', 'title', 'url']);
 // An eval that does something to the page (click, submit, location change, history) is not repeated.
 const EFFECT = /\.\s*(click|submit|requestSubmit|dispatchEvent|reload)\s*\(|\blocation\b|\bhistory\s*\.|\.\s*href\s*=[^=]|\bwindow\.name\s*=|sendBeacon/;
 
-export const ALIASES = { extension: 'ext', extensions: 'ext', goto: 'open', navigate: 'open', go: 'open', snapshot: 'snap', shot: 'screenshot', ss: 'screenshot', js: 'eval', key: 'press', dblclick: 'click', rightclick: 'click', headed: 'show', headless: 'hide', logs: 'console', cookie: 'cookies', link: 'links' };
+export const ALIASES = {
+  extension: 'ext', extensions: 'ext', goto: 'open', navigate: 'open', go: 'open',
+  snapshot: 'snap', shot: 'screenshot', ss: 'screenshot', js: 'eval', key: 'press',
+  dblclick: 'click', rightclick: 'click', headed: 'show', headless: 'hide',
+  logs: 'console', cookie: 'cookies', link: 'links', approve: 'gate',
+};
 // These must not launch a browser just to answer.
-export const NO_BROWSER = new Set(['status', 'stop', 'show', 'hide', 'dialog', 'ext']);
-
-for (const m of lanes) {
-  Object.assign(ALIASES, m.aliases);
-  for (const n of m.noBrowser || []) NO_BROWSER.add(n);
-  for (const n of m.reads || []) READS.add(n);
-}
+export const NO_BROWSER = new Set(['status', 'stop', 'show', 'hide', 'dialog', 'ext', 'sync', 'auth', 'login', 'gate', 'doctor', 'agents', 'kill-agent']);
 
 export async function run(s, { cmd, args, flags }) {
   const name = ALIASES[cmd] || cmd;

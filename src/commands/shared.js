@@ -15,14 +15,16 @@ import { isoEval } from '../iso.js';
 import { driver } from '../browser.js';
 import { HOME } from '../paths.js';
 
-// Sibling modules are optional: a missing or broken one must not stop the daemon booting.
-// Not exported: import() resolves paths against the file it is written in, so each module needs its own.
-const optional = (f) => import(f).catch(() => ({}));
-// Hooks from the optional feature modules (the dispatcher in src/commands.js imports their command maps).
-const { reapplyFastMode, fastReady } = await optional('../fast.js');
-const { netHook, netReady, reapplyNet } = await optional('../net.js');
-const { reapplyEmulation } = await optional('../emulate.js');
-const { navLost = (e) => /Execution context was destroyed|most likely because of a navigation|page is navigating and changing the content/i.test(e?.message || '') } = await optional('../reads.js');
+// Lazy hooks for optional feature modules: zero startup cost until a feature is activated.
+const navLost = (e) => /Execution context was destroyed|most likely because of a navigation|page is navigating and changing the content/i.test(e?.message || '');
+let netModP = null;
+const getNet = () => (netModP ||= import('../net.js').catch(() => ({})));
+const netHook = (page) => { getNet().then((m) => m.netHook?.(page)).catch(() => {}); };
+const netReady = () => (globalThis.__surfNetLoaded ? getNet().then((m) => m.netReady?.()) : Promise.resolve());
+const reapplyNet = (ctx) => (globalThis.__surfNetLoaded ? getNet().then((m) => m.reapplyNet?.(ctx)) : Promise.resolve());
+const fastReady = () => (globalThis.__surfFastLoaded ? import('../fast.js').then((m) => m.fastReady?.()) : Promise.resolve());
+const reapplyFastMode = (ctx) => (globalThis.__surfFastLoaded ? import('../fast.js').then((m) => m.reapplyFastMode?.(ctx)) : Promise.resolve());
+const reapplyEmulation = (ctx) => (globalThis.__surfEmulateLoaded ? import('../emulate.js').then((m) => m.reapplyEmulation?.(ctx)) : Promise.resolve());
 
 // Every command handler, merged by src/commands.js. Handlers that call another command (cookies -> cookie-set)
 // look it up here at call time, so the order modules register in does not matter.
@@ -387,7 +389,7 @@ async function usable(page, st) {
   if (page.isClosed()) return null;
   const fresh = () => st.inflight.size > 0;
   const pre = await race(isoEval(page, `(${READY})(${BLOCKERS})`), 900);
-  if (pre?.still && !pre.splash && !fresh()) return pre;
+  if (pre && !pre.splash && !fresh() && (pre.still || (pre.hasContent && (!pre.extScript || pre.complete)))) return pre;
   await race(page.evaluate(QUIET, [60, 400]), 900);
   if (fresh()) {
     // Pages that already rendered real content (Meta SPAs with continuous telemetry beacons) do not need
@@ -402,15 +404,20 @@ async function usable(page, st) {
     if (!await race(page.evaluate(SPLASH), 500)) break;
     await sleep(200);
   }
-  return null;
+  if (page.isClosed()) return null;
+  return (await race(isoEval(page, `(${READY})(${BLOCKERS})`), 500)) || pre;
 }
 // In page, right after DOMContentLoaded: can anything still change this document, is it a splash, title, walls.
 const READY = (blockers) => {
   const t = (document.body && document.body.innerText) || '';
+  const trimmed = t.trim();
   return {
     still: !document.querySelector('script, iframe, frame, object, embed, meta[http-equiv="refresh" i], [onload], [onpageshow], [onerror], [onfocus], [onanimationend], [ontransitionend]'),
-    splash: t.trim().length < 400 && /\bloading\b|please wait|just a moment|checking your browser/i.test(t),
-    textLen: t.trim().length,
+    complete: document.readyState === 'complete',
+    extScript: !!document.querySelector('script[src][async], script[src][defer]'),
+    hasContent: trimmed.length >= 20 || !!document.querySelector('form, input, button, main, article, table, h1, h2, a[href]'),
+    splash: trimmed.length < 400 && /\bloading\b|please wait|just a moment|checking your browser/i.test(trimmed),
+    textLen: trimmed.length,
     title: document.title,
     b: blockers(),
   };

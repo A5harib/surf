@@ -184,13 +184,13 @@ export async function ensureDaemon(paths, opts = {}) {
   if (st && await healthy(st)) return st;
   fs.mkdirSync(paths.home, { recursive: true });
   const log = fs.openSync(paths.log, 'a');
-  const child = spawn(process.execPath, [DAEMON], {
+  const child = spawn(process.execPath, ['--max-semi-space-size=2', DAEMON], {
     detached: true, stdio: ['ignore', log, log], windowsHide: true, env: { ...daemonEnv(paths), ...(opts.lazy ? { SURF_LAZY: '1' } : {}) },
   });
   child.unref();
   fs.closeSync(log);
-  for (let i = 0; i < 300; i++) {
-    await sleep(50);
+  for (let i = 0; i < 1500; i++) {
+    await sleep(10);
     st = readState(paths);
     if (st && await healthy(st)) return st;
   }

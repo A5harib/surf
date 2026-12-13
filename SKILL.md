@@ -28,7 +28,7 @@ is finished so your tabs close and unused headless Chrome shuts down cleanly.
 - Wait on conditions, not sleeps: `surf wait --text "Done"`, `--url "**/dashboard"`, `--gone @e4`.
 - Tabs count from 1: `surf tabs`, `surf tab 2`.
 - Dialogs are accepted for you and reported. Downloads are saved and their path printed.
-- Heavy ad pages: `surf fast lite` blocks ads and trackers (never login or payment hosts).
+- Slow or heavy pages: if you think or know a page will take time to load, turn on `surf fast text` (blocks ads, trackers, fonts, media, and images while keeping CSS/layout intact) when you do not need visuals, or `surf fast lite` (keeps images). Login and payment hosts are never blocked; run `surf fast off` before screenshots or visual checks.
 
 ## When unsure, ask
 
@@ -119,7 +119,8 @@ the user's OK and Extensions sync off for that profile, or the switch-off reache
     surf fedcm [n|dismiss]   answer a "fedcm:" sign-in account chooser (Google One Tap)
     surf back | forward | reload | url | tabs | tab <n> | tab new [url] | tab close [n]
     surf show | hide | handoff [msg] | status | done [--keep]      surf profile [list|new|use]
-    surf act "cmd ;; cmd"   (steps, then one snapshot)      surf batch "cmd ;; cmd"   (every reply)
+    surf fast [off|lite|text]                                       surf act "cmd ;; cmd"   (steps, then one snapshot)
+    surf batch "cmd ;; cmd"   (every reply)
 
 Target is a ref (`@e3`) or a selector: `"#id"`, `"text=Sign in"`, `'role=button[name="Sign in"]'`.
 Add `--json` for machine output, `--timeout ms` to change an action's wait (default 5000).

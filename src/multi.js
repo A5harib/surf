@@ -221,9 +221,10 @@ export class Agents {
       page: async () => {
         await s.ensure();
         self.#hook();
-        if (a.cur && !a.cur.isClosed() && owns(a.cur)) return a.cur;
+        if (a.cur && !a.cur.isClosed() && owns(a.cur)) { await s.lifecycle?.wake(a.cur); return a.cur; }
         const mine = s.pages().filter(owns);
         a.cur = mine.length ? mine[mine.length - 1] : await context().newPage();
+        await s.lifecycle?.wake(a.cur);
         return a.cur;
       },
     };
@@ -497,6 +498,7 @@ export class Agents {
       await race(p.close({ runBeforeUnload: false }), 1500);
       closed++;
     }
+    closed += this.s.lifecycle?.clearAgent(actualId) || 0;
 
     this.#saveTabs();
     emit('agent-killed', { agent: actualId, closed, cmd: wasCmd });
@@ -522,11 +524,13 @@ export class Agents {
       const keep = mine.length && mine.length === all.length ? mine.pop() : null;
       if (keep) { OWNER.delete(keep); await keep.goto('about:blank').catch(() => {}); closed++; }
       for (const p of mine) { await p.close({ runBeforeUnload: false }).catch(() => {}); closed++; }
+      closed += this.s.lifecycle?.clearAgent(id) || 0;
     } else if (!this.s.personActive() && !this.s.headed) {
       const mine = all.filter((p) => !OWNER.has(p));
       const keep = mine.length && mine.length === all.length ? mine.pop() : null;
       if (keep) { await keep.goto('about:blank').catch(() => {}); closed++; }
       for (const p of mine) { await p.close({ runBeforeUnload: false }).catch(() => {}); closed++; }
+      closed += this.s.lifecycle?.clearAgent('') || 0;
     }
     this.#saveTabs();
     const others = this.others(id);
@@ -547,6 +551,7 @@ export class Agents {
       const keep = mine.length && mine.length === all.length ? mine.pop() : null;
       if (keep) { OWNER.delete(keep); await keep.goto('about:blank').catch(() => {}); }
       for (const p of mine) await p.close({ runBeforeUnload: false }).catch(() => {});
+      this.s.lifecycle?.clearAgent(id);
       reaped = true;
       console.log(`[${new Date().toISOString()}] agent "${id}" idle for ${Math.round((now - a.used) / 1000)}s, closed its tabs`);
     }

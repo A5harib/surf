@@ -23,6 +23,7 @@
 // cooldown ledger (src/ledger.js). It pauses only main-frame documents, so it costs nothing per subresource.
 import fs from 'node:fs';
 import path from 'node:path';
+globalThis.__surfNetLoaded = true;
 
 // Defined here, not imported: import() resolves paths against the file it is written in.
 const optional = (f) => import(f).catch(() => ({}));
