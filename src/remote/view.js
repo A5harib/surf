@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { capture } from '../shot.js';
 import { emit } from '../events.js';
+import { homeData } from './home.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const race = (p, ms) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(ms).then(() => undefined)]);
@@ -287,6 +288,8 @@ class Viewer {
         return;
       }
       case 'reload': await this.cdp?.send('Page.reload', {}); return;
+      // The start page the live view draws over a blank tab: frequent sites, recent pages, suggestions.
+      case 'home': { const h = await homeData({ fresh: !!d.fresh }).catch(() => null); if (h) this.send({ t: 'home', ...h }); return; }
       case 'tab': { const p = byId(d.id); if (p && p !== this.page) { if (this.t) this.t.page = p; await this.attach(p); } return; }
       case 'newtab': {
         if (browserState() !== 'up') return;

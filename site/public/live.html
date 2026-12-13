@@ -18,7 +18,7 @@
   <a class="ib" href="/" aria-label="Dashboard" title="Dashboard"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/></svg></a>
   <button class="ib" id="back" aria-label="Back" disabled><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
   <button class="ib" id="fwd" aria-label="Forward" disabled><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
-  <form id="urlform"><input id="url" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="go" aria-label="Address"></form>
+  <form id="urlform"><input id="url" inputmode="url" placeholder="Search or type an address" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="go" aria-label="Address"></form>
   <button class="ib" id="reload" aria-label="Reload"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg></button>
   <button class="ib" id="tabsbtn" aria-label="Tabs"><span id="ntabs">0</span></button>
 </div>
@@ -31,8 +31,19 @@
   <button class="btn" id="opencancel">Cancel</button>
   <button class="btn primary" id="opengo">Open</button>
 </div>
+<nav class="fav" id="fav" aria-label="Bookmarks" hidden></nav>
 <div id="stage">
   <canvas id="screen"></canvas>
+  <div class="home" id="home" hidden><div class="hin">
+    <form id="hsearch"><input id="hq" class="field" type="search" inputmode="search" placeholder="Search Google or type an address" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="go" aria-label="Search or address"></form>
+    <div id="hmatch" class="hlist" hidden></div>
+    <div id="hbody">
+      <section id="htop" hidden><h2>Frequently visited</h2><div class="tiles"></div></section>
+      <section id="htabs" hidden><h2>Open tabs</h2><div class="hlist"></div></section>
+      <section id="hrecent" hidden><h2>Recent</h2><div class="hlist"></div><button class="btn small" id="hmore" hidden>Show more</button></section>
+      <section id="hsuggest" hidden><h2>Suggested</h2><div class="tiles"></div></section>
+    </div>
+  </div></div>
   <div class="cover" id="cover"><p class="big" id="covertitle">Connecting</p><p id="covertext"></p><div id="coveractions"></div></div>
 </div>
 <div class="kbar">
@@ -47,6 +58,7 @@
   <span class="chip" id="chip">offline</span>
 </div>
 <textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the page"></textarea>
+<div class="sheet" id="bmsheet" hidden><div class="in"><div class="grab"></div><h2 id="bmtitle"></h2><div class="hlist" id="bmlist"></div></div></div>
 <div class="sheet" id="sheet" hidden><div class="in"><div class="grab"></div><div id="tablist"></div><div class="actions"><button class="btn" id="newtab">New tab</button><button class="btn" id="closesheet">Close</button></div></div></div>
 </body>
 </html>

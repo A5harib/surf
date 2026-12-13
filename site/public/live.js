@@ -98,6 +98,7 @@ async function connect() {
     refreshTimer = setInterval(refreshLiveToken, 45000);
     if (phoneLayout) sendLayout();
     if (openWant) { send({ t: 'newtab', url: openWant }); openWant = null; }
+    send({ t: 'home' });
   };
   ws.onmessage = (e) => (typeof e.data === 'string' ? onText(JSON.parse(e.data)) : onFrame(e.data));
   ws.onclose = (e) => {
@@ -135,6 +136,7 @@ function onText(d) {
     else if (d.browser === 'starting') cover('Starting the browser');
     else if (d.browser === 'person') cover('A window is open on the computer', 'Someone opened the browser there with "surf show". Close that window on the computer to use the live view.');
     else cover('This browser is stopped', `The ${profile} profile is not running on ${deviceName}.`, [{ label: 'Start it', primary: true, onclick: () => send({ t: 'start' }) }, { label: 'Dashboard', href: '/' }]);
+    updateHome();
   } else if (d.t === 'meta') {
     const first = !meta.w || meta.w !== d.w;
     meta = { w: d.w, h: d.h };
@@ -142,14 +144,21 @@ function onText(d) {
     canvas.style.height = meta.h + 'px';
     measure(first);
   } else if (d.t === 'page') {
-    if (document.activeElement !== $('url')) $('url').value = d.url;
+    pageUrl = d.url;
+    if (document.activeElement !== $('url')) $('url').value = isBlank(d.url) ? '' : d.url;
     $('back').disabled = !d.back;
     $('fwd').disabled = !d.fwd;
-    document.title = (d.title || 'surf') + ' · live';
+    document.title = (isBlank(d.url) ? 'New tab' : d.title || 'surf') + ' · live';
+    updateHome();
   } else if (d.t === 'tabs') {
     tabs = d.tabs; cur = d.cur;
     $('ntabs').textContent = tabs.length;
     if (!$('sheet').hidden) drawTabs();
+    if (!$('home').hidden) drawOpenTabs();
+  } else if (d.t === 'home') {
+    homeData = d;
+    drawFav();
+    if (!$('home').hidden) drawHome();
   } else if (d.t === 'handedback') {
     finish('Handed back', 'The agent has the tab again and carries on from here.');
   } else if (d.t === 'ended') {
@@ -241,7 +250,7 @@ function ripple(cx, cy) {
 const pts = new Map();
 let one = null, pinch = null, wasPinch = false, fling = null;
 stage.addEventListener('pointerdown', (e) => {
-  if (!$('cover').hidden) return;
+  if (!$('cover').hidden || !$('home').hidden) return;
   stage.setPointerCapture(e.pointerId);
   cancelAnimationFrame(fling);
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -296,7 +305,7 @@ const up = (e) => {
 };
 stage.addEventListener('pointerup', up);
 stage.addEventListener('pointercancel', up);
-stage.addEventListener('wheel', (e) => { e.preventDefault(); const p = toPage(e.clientX, e.clientY); send({ t: 'wheel', x: p.x, y: p.y, dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
+stage.addEventListener('wheel', (e) => { if (!$('home').hidden) return; e.preventDefault(); const p = toPage(e.clientX, e.clientY); send({ t: 'wheel', x: p.x, y: p.y, dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
 stage.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ---- typing ----
@@ -336,7 +345,7 @@ $('paste').onclick = async () => {
 };
 // A physical keyboard (a desktop browser, or a phone with one attached) when the textarea is not focused.
 addEventListener('keydown', (e) => {
-  if (e.target === kb || e.target.tagName === 'INPUT' || ended) return;
+  if (e.target === kb || e.target.tagName === 'INPUT' || ended || !$('home').hidden) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key.length === 1) { e.preventDefault(); send({ t: 'text', text: e.key }); }
   else if (['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) { e.preventDefault(); send({ t: 'key', key: e.key, shift: e.shiftKey }); }
@@ -383,7 +392,161 @@ function drawTabs() {
 $('tabsbtn').onclick = () => { drawTabs(); $('sheet').hidden = false; };
 $('closesheet').onclick = () => { $('sheet').hidden = true; };
 $('sheet').onclick = (e) => { if (e.target.id === 'sheet') $('sheet').hidden = true; };
-$('newtab').onclick = () => { const u = prompt('Open which address?', 'https://'); if (u !== null) { send({ t: 'newtab', url: u === 'https://' ? '' : u }); $('sheet').hidden = true; } };
+$('newtab').onclick = () => { send({ t: 'newtab' }); $('sheet').hidden = true; }; // a blank tab: the start page shows over it
+
+// ---- start page and frequent sites ----
+// A blank tab (about:blank, Chrome's new tab page) gets a start page drawn here instead of an empty canvas:
+// search, open tabs, recent pages and suggestions from the profile's own Chrome history (src/remote/home.js).
+// The bar under the address bar stays on every page: the profile's Chrome bookmarks bar, or its most visited
+// sites while it has no bookmarks. A link opens in the current tab; a folder opens a sheet of its links.
+let pageUrl = null, homeData = null, homeAll = false;
+const isBlank = (u) => !u || u === 'about:blank' || /^chrome:\/\/(newtab|new-tab-page)|^chrome-search:/i.test(u);
+const go = (url) => { $('home').classList.add('busy'); send({ t: 'nav', url }); setTimeout(() => $('home').classList.remove('busy'), 4000); };
+
+function icon(host, big) {
+  const src = homeData?.icons?.[host];
+  if (src) return `<img class="ico${big ? ' big' : ''}" src="${esc(src)}" alt="">`;
+  let n = 0;
+  for (const c of host) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  return `<span class="ico letter${big ? ' big' : ''}" style="background:hsl(${n % 360} 55% 68%)">${esc((host.replace(/^www\./, '')[0] || '?').toUpperCase())}</span>`;
+}
+
+const FOLDER = '<svg class="ico folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 6h7l2 2h9v11H3z"/></svg>';
+const usesBookmarks = () => !!homeData?.bookmarks?.length;
+
+function drawFav() {
+  const bar = $('fav'), marks = usesBookmarks();
+  const items = marks ? homeData.bookmarks : homeData?.top || [];
+  bar.textContent = '';
+  bar.setAttribute('aria-label', marks ? 'Bookmarks' : 'Frequently visited');
+  for (const t of items) {
+    const b = document.createElement('button');
+    b.title = t.folder ? `${t.name} (${t.items.length})` : `${t.name} · ${t.host}`;
+    b.innerHTML = `${t.folder ? FOLDER : icon(t.host)}<span>${esc(t.name)}</span>`;
+    b.onclick = () => (t.folder ? openFolder(t) : go(t.url));
+    bar.append(b);
+  }
+  bar.hidden = !items.length;
+}
+
+function openFolder(f) {
+  $('bmtitle').textContent = f.name;
+  const box = $('bmlist');
+  box.textContent = '';
+  for (const l of f.items) {
+    const b = row(l.url, l.name, l.host);
+    b.onclick = () => { $('bmsheet').hidden = true; go(l.url); };
+    box.append(b);
+  }
+  $('bmsheet').hidden = false;
+}
+$('bmsheet').onclick = (e) => { if (e.target.id === 'bmsheet') $('bmsheet').hidden = true; };
+
+function updateHome() {
+  const show = browser === 'up' && !ended && pageUrl !== null && isBlank(pageUrl);
+  const el = $('home');
+  if (show === !el.hidden) return;
+  el.hidden = !show;
+  el.classList.remove('busy');
+  if (!show) return;
+  $('hq').value = '';
+  drawHome();
+  send({ t: 'home' }); // fresh enough: the daemon caches it for a minute
+  if (matchMedia('(pointer: fine)').matches) $('hq').focus({ preventScroll: true });
+}
+
+function row(url, title, host, extra = '') {
+  const b = document.createElement('button');
+  b.className = 'hrow';
+  b.innerHTML = `${icon(host)}<div class="grow"><div class="t">${esc(title || hostOf(url))}</div><div class="h">${esc(hostOf(url))}</div></div>${extra}`;
+  return b;
+}
+
+function drawOpenTabs() {
+  const box = $('htabs').querySelector('.hlist'), open = tabs.filter((t) => t.id !== cur && !isBlank(t.url));
+  box.textContent = '';
+  for (const t of open.slice(0, 8)) {
+    let host = '';
+    try { host = new URL(t.url).host.replace(/^www\./, ''); } catch {}
+    const b = row(t.url, t.title, host, t.agent ? `<span class="when">agent ${esc(t.agent)}</span>` : '');
+    b.onclick = () => send({ t: 'tab', id: t.id });
+    box.append(b);
+  }
+  $('htabs').hidden = !open.length;
+}
+
+const dayLabel = (ts) => {
+  const d = new Date(ts), today = new Date(); today.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  return diff <= 0 ? 'Today' : diff === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+};
+const clock = (ts) => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+
+function drawHome() {
+  drawOpenTabs();
+  const recent = homeData?.recent || [], shown = recent.slice(0, homeAll ? 60 : 12);
+  const box = $('hrecent').querySelector('.hlist');
+  box.textContent = '';
+  let day = '';
+  for (const r of shown) {
+    const label = dayLabel(r.ts);
+    if (label !== day) { day = label; const h = document.createElement('div'); h.className = 'hday'; h.textContent = label; box.append(h); }
+    const b = row(r.url, r.title, r.host, `<span class="when">${esc(clock(r.ts))}</span>`);
+    b.onclick = () => go(r.url);
+    box.append(b);
+  }
+  $('hrecent').hidden = !shown.length;
+  $('hmore').hidden = homeAll || recent.length <= shown.length;
+  // Frequent sites get tiles here when the bar above holds bookmarks instead of them.
+  const top = usesBookmarks() ? (homeData?.top || []).slice(0, 8) : [];
+  tiles($('htop'), top);
+  tiles($('hsuggest'), homeData?.suggest || []);
+  drawMatches();
+}
+
+function tiles(sec, list) {
+  const box = sec.querySelector('.tiles');
+  box.textContent = '';
+  for (const t of list) {
+    const b = document.createElement('button');
+    b.className = 'tile';
+    b.title = t.host;
+    b.innerHTML = `${icon(t.host, true)}<span>${esc(t.name)}</span>`;
+    b.onclick = () => go(t.url);
+    box.append(b);
+  }
+  sec.hidden = !list.length;
+}
+
+// Typing in the start page's box: a search row first, then pages from history and frequent sites that match.
+function drawMatches() {
+  const q = $('hq').value.trim().toLowerCase(), box = $('hmatch');
+  box.hidden = !q;
+  $('hbody').hidden = !!q;
+  if (!q) return;
+  box.textContent = '';
+  const first = document.createElement('button');
+  first.className = 'hrow';
+  const looksUrl = /^\S+\.[a-z]{2,}(\/\S*)?$|^localhost/i.test(q);
+  first.innerHTML = `<span class="ico letter" style="background:var(--amber)"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">${looksUrl ? '<path d="M7 17L17 7M9 7h8v8"/>' : '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>'}</svg></span><div class="grow"><div class="t">${esc(looksUrl ? 'Open ' + $('hq').value.trim() : 'Search Google for "' + $('hq').value.trim() + '"')}</div></div>`;
+  first.onclick = () => go($('hq').value.trim());
+  box.append(first);
+  const marks = (homeData?.bookmarks || []).flatMap((b) => (b.folder ? b.items : [b]));
+  const pool = [...marks.map((m) => ({ url: m.url, title: m.name, host: m.host })), ...(homeData?.top || []).map((t) => ({ url: t.url, title: t.name, host: t.host })), ...(homeData?.recent || [])];
+  const seen = new Set();
+  for (const r of pool) {
+    if (seen.size >= 8) break;
+    if (seen.has(r.url) || !(r.title || '').toLowerCase().includes(q) && !r.url.toLowerCase().includes(q)) continue;
+    seen.add(r.url);
+    const b = row(r.url, r.title, r.host);
+    b.onclick = () => go(r.url);
+    box.append(b);
+  }
+}
+$('hq').addEventListener('input', drawMatches);
+$('hsearch').onsubmit = (e) => { e.preventDefault(); const v = $('hq').value.trim(); if (v) { $('hq').blur(); go(v); } };
+$('hmore').onclick = () => { homeAll = true; drawHome(); };
+setInterval(() => { if (ws && ws.readyState === 1 && document.visibilityState === 'visible') send({ t: 'home' }); }, 5 * 60000);
 
 function dropOpenParam() {
   const q = new URLSearchParams(location.search);
