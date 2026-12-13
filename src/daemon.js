@@ -7,7 +7,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { HOME, STATE, LOCK } from './paths.js';
 import { Session, PERSON_MSG } from './browser.js';
-import { run, ALIASES, NO_BROWSER } from './commands.js';
 import { Agents, AGENT_RE } from './multi.js';
 import { SPEC_HASH } from './spec.js';
 import { pipePathFor, cleanupStaleSocket, removeSocket, isLocalIpc } from './ipc.js';
@@ -112,11 +111,15 @@ async function getRemoteCfg() {
 }
 const remoteBusy = () => !!remoteViewMod?.busy?.();
 
-// Always-ready: start Chrome NOW, overlapping with socket bind and any companion checks.
+// Always-ready: start Chrome NOW, overlapping with commands.js import and socket bind.
 let earlyLaunch = null;
 if (!process.env.SURF_LAZY) {
   earlyLaunch = session.ensure().catch((e) => console.log(stamp(), 'early launch failed:', e.message));
 }
+// Load commands.js in parallel with Chrome booting (saves ~65ms on cold start).
+let cmdMod = null;
+const cmdModP = import('./commands.js').then((m) => (cmdMod = m));
+const getCommands = () => (cmdMod ? Promise.resolve(cmdMod) : cmdModP);
 
 let lastActive = Date.now();
 let inflight = 0;
@@ -386,6 +389,7 @@ const hooks = process.env.SURF_TEST_HOOKS ? {
 } : {};
 
 async function execOne(c, s) {
+  const { run, ALIASES, NO_BROWSER } = await getCommands();
   const canon = ALIASES[c.cmd] || c.cmd;
   const needsBrowser = !NO_BROWSER.has(canon) && !hooks[c.cmd];
 
@@ -533,8 +537,9 @@ async function execAll(cmds, s = session, opts = {}) {
       timer = null;
 
       // Reset consecutive crash counter on healthy browser command completion.
-      const canon = ALIASES[c.cmd] || c.cmd;
-      if (!NO_BROWSER.has(canon)) crashTimes = [];
+      const cm = cmdMod || await getCommands();
+      const canon = cm.ALIASES[c.cmd] || c.cmd;
+      if (!cm.NO_BROWSER.has(canon)) crashTimes = [];
 
       const ms = Date.now() - t0;
       const r = { ok: true, out, ms };

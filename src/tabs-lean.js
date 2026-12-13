@@ -125,7 +125,8 @@ export class TabLifecycle {
     try {
       c = await this.s.context.newCDPSession(page);
       this.cdpCache.set(page, c);
-      page.once('close', () => { this.cdpCache.delete(page); this.frozen.delete(page); });
+      c.once?.('close', () => { this.cdpCache.delete(page); this.frozen.delete(page); this.animPaused.delete(page); this.animEnabled.delete(page); });
+      page.once('close', () => { this.cdpCache.delete(page); this.frozen.delete(page); this.animPaused.delete(page); this.animEnabled.delete(page); });
       return c;
     } catch {
       return null;
