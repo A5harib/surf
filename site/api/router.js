@@ -6,8 +6,8 @@
 //   a computer that wants to pair (pair/start and pair/poll only, guarded by a one-time poll secret)
 import crypto from 'node:crypto';
 import {
-  json, html, HttpError, readBody, parseJson, origin, clientIp, q, m, allowed, sessionCookie, clearCookie, sessionEmail,
-  requireSession, requireDevice, newDeviceKey, liveToken, LIVE_TTL, pairCode, normCode, sha256, vapidPublic, pushTo,
+  json, html, HttpError, readBody, parseJson, origin, clientIp, q, m, allowed, sessionCookie, clearCookie, sessionInfo,
+  SESSION_REFRESH_MS, requireSession, requireDevice, newDeviceKey, liveToken, LIVE_TTL, pairCode, normCode, sha256, vapidPublic, pushTo,
 } from '../lib/core.js';
 import { googleReady, verifiedEmail, signInPage } from '../lib/google.js';
 
@@ -36,10 +36,11 @@ const routes = {
   },
   'POST auth/logout': async () => json(200, { ok: true }, { 'set-cookie': clearCookie() }),
   'GET me': async (req) => {
-    const email = sessionEmail(req);
-    if (!email) return json(401, { error: 'sign in first', google: googleReady() });
-    const me = await q('me', { email });
-    return json(200, { ...me, push: await q('pushCount', { email }), vapid: vapidPublic() });
+    const s = sessionInfo(req);
+    if (!s) return json(401, { error: 'sign in first', google: googleReady() });
+    const me = await q('me', { email: s.email });
+    const headers = Date.now() - s.iat > SESSION_REFRESH_MS ? { 'set-cookie': sessionCookie(s.email) } : {};
+    return json(200, { ...me, push: await q('pushCount', { email: s.email }), vapid: vapidPublic() }, headers);
   },
 
   // ---- dashboard ----

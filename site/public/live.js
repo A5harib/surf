@@ -15,7 +15,7 @@ const openParam = takeoverParam ? null : P.get('url');
 let openWant = null;
 
 const stage = $('stage'), canvas = $('screen'), g = canvas.getContext('2d', { alpha: false });
-let ws = null, refreshTimer = null, retry = 0, ended = false, remoteTakeover = null, hello = null, browser = 'up';
+let ws = null, refreshTimer = null, retryTimer = null, connecting = false, lastAuthAt = 0, retry = 0, ended = false, remoteTakeover = null, hello = null, browser = 'up';
 let meta = { w: 0, h: 0 }, view = { s: 1, ox: 0, oy: 0 }, fit = 1, tabs = [], cur = null, deviceName = '';
 let phoneLayout = localStorage.getItem('surf.layout') ? localStorage.getItem('surf.layout') === '1' : matchMedia('(max-width: 700px)').matches;
 
@@ -43,16 +43,45 @@ async function token(refresh) {
   return api('live/token', refresh ? { deviceId, profile, refresh: true, remoteTakeover } : { deviceId, profile, takeover: takeoverParam || undefined });
 }
 
-async function connect() {
+function scheduleReconnect(title, why) {
   if (ended) return;
+  clearTimeout(retryTimer);
+  retry = Math.min(retry + 1, 6);
+  const wait = Math.min(1000 * 2 ** (retry - 1), 15000);
+  cover(title, `${why} Trying again in ${Math.round(wait / 1000)} s.`, [{ label: 'Try now', primary: true, onclick: () => { clearTimeout(retryTimer); retryTimer = null; connect(); } }, { label: 'Dashboard', href: '/' }]);
+  retryTimer = setTimeout(() => { retryTimer = null; connect(); }, wait);
+}
+
+async function refreshLiveToken() {
+  if (!ws || ws.readyState !== 1) return;
+  try {
+    const n = await token(true);
+    send({ t: 'auth', token: n.token });
+    lastAuthAt = Date.now();
+  } catch (e) {
+    if (e.status === 401) location.replace('/v1/auth/google?next=' + encodeURIComponent(location.pathname + location.search));
+  }
+}
+
+async function connect() {
+  if (ended || connecting) return;
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  connecting = true;
   chip('connecting');
   let t;
   try { t = await token(false); } catch (e) {
+    connecting = false;
     if (e.status === 401) { location.replace('/v1/auth/google?next=' + encodeURIComponent(location.pathname + location.search)); return; }
-    cover('Can\'t open this computer', e.message, [{ label: 'Try again', primary: true, onclick: () => connect() }, { label: 'Dashboard', href: '/' }]);
     chip('offline');
+    if (e.status === 404) {
+      cover('Computer not paired', e.message, [{ label: 'Dashboard', href: '/', primary: true }]);
+      return;
+    }
+    scheduleReconnect('Waiting for computer', e.message || 'Could not reach the computer.');
     return;
   }
+  connecting = false;
   remoteTakeover = t.takeover;
   deviceName = t.device;
   if (takeoverParam && !t.takeover) {
@@ -63,9 +92,10 @@ async function connect() {
   ws.binaryType = 'blob';
   ws.onopen = () => {
     retry = 0;
+    lastAuthAt = Date.now();
     chip('live', true);
     clearInterval(refreshTimer);
-    refreshTimer = setInterval(async () => { try { const n = await token(true); send({ t: 'auth', token: n.token }); } catch (e) { if (e.status === 401) location.reload(); } }, 45000);
+    refreshTimer = setInterval(refreshLiveToken, 45000);
     if (phoneLayout) sendLayout();
     if (openWant) { send({ t: 'newtab', url: openWant }); openWant = null; }
   };
@@ -75,13 +105,21 @@ async function connect() {
     ws = null;
     if (ended) return;
     chip('offline');
-    const why = e.code === 4401 ? 'Your sign-in expired.' : e.code === 1001 ? 'The computer went offline.' : e.code === 1012 ? 'The browser on the computer went away.' : 'The connection dropped.';
-    retry = Math.min(retry + 1, 6);
-    const wait = Math.min(1000 * 2 ** (retry - 1), 15000);
-    cover('Reconnecting', `${why} Trying again in ${Math.round(wait / 1000)} s.`, [{ label: 'Dashboard', href: '/' }]);
-    setTimeout(connect, wait);
+    const why = e.code === 4401 ? 'Live token expired.' : e.code === 1001 ? 'The computer went offline.' : e.code === 1012 ? 'The browser on the computer went away.' : 'The connection dropped.';
+    scheduleReconnect('Reconnecting', why);
   };
 }
+
+function wake() {
+  if (ended || !deviceId) return;
+  if (ws && ws.readyState === 1) {
+    if (Date.now() - lastAuthAt > 30000) refreshLiveToken();
+    return;
+  }
+  if (!ws && !connecting) { retry = 0; connect(); }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wake(); });
+addEventListener('online', wake);
 
 function onText(d) {
   if (d.t === 'hello') {

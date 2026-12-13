@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const HOME = path.join(os.tmpdir(), `surf-remote-test-${process.pid}`);
 fs.mkdirSync(HOME, { recursive: true });
@@ -71,16 +73,21 @@ await test('the address bar opens http(s) only, and searches words', () => {
 const MASTER = crypto.randomBytes(32).toString('base64url');
 const DEVICE = 'dev_test_1';
 const DKEY = sign.deviceKey(MASTER, DEVICE, 1);
-const seen = { beats: [], takeovers: [], bad: 0 };
+const seen = { beats: [], takeovers: [], unpairs: 0, pairStarts: 0, bad: 0, failBeats: 0 };
 const site = http.createServer(async (req, res) => {
   let body = '';
   for await (const c of req) body += c;
+  if (req.url === '/v1/pair/start') { seen.pairStarts++; res.writeHead(500); return res.end('{"error":"should not mint new code"}'); }
   const ts = Number(req.headers['x-surf-ts']);
   const want = sign.requestSig(sign.apiKey(DKEY), { method: req.method, path: req.url, ts, body });
   if (req.headers['x-surf-device'] !== DEVICE || !sign.safeEqual(want, req.headers['x-surf-sig'] || '') || Math.abs(Date.now() - ts) > 120000) { seen.bad++; res.writeHead(401); return res.end('{}'); }
   const j = JSON.parse(body);
-  if (req.url === '/v1/device/heartbeat') seen.beats.push(j);
+  if (req.url === '/v1/device/heartbeat') {
+    if (seen.failBeats > 0 && !j.offline) { seen.failBeats--; res.writeHead(503, { 'content-type': 'application/json' }); return res.end('{"error":"temporary outage"}'); }
+    seen.beats.push(j);
+  }
   if (req.url === '/v1/device/takeover') seen.takeovers.push(j);
+  if (req.url === '/v1/device/unpair') seen.unpairs++;
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ ok: true, id: 'site-' + (j.id || ''), pushed: 1 }));
 });
@@ -275,6 +282,123 @@ await test('eight bad tokens from one address lock it out', async () => {
 });
 
 await conn.stop();
+
+console.log('remote: persistence, reconnect, autostart, session');
+
+await test('exponential backoff doubles and caps cleanly', () => {
+  eq(connector.backoffMs(1, { base: 2000, cap: 60000 }), 2000);
+  eq(connector.backoffMs(2, { base: 2000, cap: 60000 }), 4000);
+  eq(connector.backoffMs(3, { base: 2000, cap: 60000 }), 8000);
+  eq(connector.backoffMs(5, { base: 2000, cap: 60000 }), 32000);
+  eq(connector.backoffMs(6, { base: 2000, cap: 60000 }), 60000);
+  eq(connector.backoffMs(25, { base: 2000, cap: 60000 }), 60000);
+});
+
+await test('connector survives tunnel outage at startup, tunnel drop, and site outage', async () => {
+  let tunAttempts = 0;
+  let activeTun = null;
+  const fakeStartTunnel = async () => {
+    tunAttempts++;
+    if (tunAttempts === 1) throw new Error('tailscale not ready yet');
+    activeTun = { kind: 'tailscale', url: `https://retry-${tunAttempts}.example.ts.net:8443`, dead: false, close: async () => { activeTun.dead = true; } };
+    return activeTun;
+  };
+  seen.failBeats = 2;
+  const beatsBefore = seen.beats.length;
+  const c2 = await connector.run({ tunnel: 'auto', startTunnelFn: fakeStartTunnel, beatMs: 300, backoffBaseMs: 80, backoffCapMs: 250 });
+  try {
+    eq(c2.tunnel, null, 'starts even when tunnel is initially unavailable');
+    await until(() => c2.tunnel === 'https://retry-2.example.ts.net:8443', 5000, 'tunnel startup recovery');
+    await until(() => seen.beats.slice(beatsBefore).some((b) => b.status?.tunnel === 'https://retry-2.example.ts.net:8443'), 5000, 'site recovery after 503s');
+    activeTun.dead = true;
+    await until(() => c2.tunnel === 'https://retry-3.example.ts.net:8443', 5000, 'tunnel drop recovery');
+    await until(() => seen.beats.slice(beatsBefore).some((b) => b.status?.tunnel === 'https://retry-3.example.ts.net:8443'), 5000, 'heartbeat reports new tunnel url');
+  } finally {
+    await c2.stop();
+  }
+});
+
+const REMOTE_SCRIPT = fileURLToPath(new URL('../../src/remote.js', import.meta.url));
+const runRemoteCli = (args, extraEnv = {}) => new Promise((resolve) => {
+  execFile(process.execPath, [REMOTE_SCRIPT, ...args], { env: { ...process.env, SURF_HOME: HOME, ...extraEnv }, timeout: 20000 }, (err, stdout, stderr) => {
+    resolve({ code: err ? err.code || 1 : 0, out: String(stdout).trim(), err: String(stderr).trim() });
+  });
+});
+
+await test('surf remote connect reuses saved pairing with no new code; status and unpair work', async () => {
+  const fakeAppData = path.join(HOME, 'appdata');
+  const pairStartBefore = seen.pairStarts;
+  const c = await runRemoteCli(['connect', '--tunnel', 'none', '--public-url', 'https://reused.invalid'], { APPDATA: fakeAppData });
+  eq(c.code, 0, c.err || c.out);
+  ok(c.out.includes('already paired as "test pc"'), `expected reuse notice, got: ${c.out}`);
+  ok(c.out.includes('online as "test pc"'), `expected online output, got: ${c.out}`);
+  eq(seen.pairStarts, pairStartBefore, 'must not call /v1/pair/start when already paired');
+
+  const st1 = await runRemoteCli(['status', '--json'], { APPDATA: fakeAppData });
+  eq(st1.code, 0, st1.err);
+  const j1 = JSON.parse(st1.out);
+  eq(j1.paired, true);
+  eq(j1.online, true);
+  eq(j1.tunnel, 'https://reused.invalid');
+  eq(j1.autostart.enabled, false);
+
+  const u = await runRemoteCli(['unpair'], { APPDATA: fakeAppData });
+  eq(u.code, 0, u.err || u.out);
+  ok(seen.unpairs >= 1, 'unpair revoked on site');
+  eq(fs.existsSync(path.join(HOME, 'remote.json')), false, 'remote.json deleted');
+
+  const st2 = await runRemoteCli(['status', '--json'], { APPDATA: fakeAppData });
+  eq(JSON.parse(st2.out).paired, false);
+  eq(JSON.parse(st2.out).online, false);
+
+  const quietStart = await runRemoteCli(['start', '--if-paired'], { APPDATA: fakeAppData });
+  eq(quietStart.code, 0, 'start --if-paired exits quietly when unpaired');
+});
+
+await test('autostart writes hidden per-user startup entry with no secrets and removes cleanly', async () => {
+  const autostart = await import('../../src/remote/autostart.js');
+  const tmpApp = path.join(HOME, 'fake-appdata');
+  const opts = { platform: 'win32', env: { APPDATA: tmpApp } };
+  eq(autostart.statusAutostart(opts).enabled, false);
+  const on = autostart.enableAutostart(HOME, opts);
+  eq(on.enabled, true);
+  ok(fs.existsSync(on.path), 'startup vbs created');
+  const vbs = fs.readFileSync(on.path, 'utf8');
+  ok(vbs.includes('start --if-paired'), 'runs start --if-paired');
+  ok(vbs.includes(', 0, False'), 'runs hidden');
+  ok(vbs.includes(HOME), 'sets SURF_HOME');
+  ok(!vbs.includes(DKEY), 'never writes deviceKey');
+  eq(autostart.statusAutostart(opts).enabled, true);
+  const off = autostart.disableAutostart(opts);
+  eq(off.enabled, false);
+  eq(off.removed, true);
+  eq(fs.existsSync(on.path), false, 'startup vbs removed');
+});
+
+await test('site session cookie is long-lived (365d), SameSite=Lax, HttpOnly, Secure, and revocable', async () => {
+  const prevMaster = process.env.SURF_REMOTE_MASTER;
+  const prevAllow = process.env.SURF_ALLOWED_EMAILS;
+  process.env.SURF_REMOTE_MASTER = MASTER;
+  process.env.SURF_ALLOWED_EMAILS = 'owner@example.com';
+  try {
+    const core = await import('../../site/lib/core.js');
+    eq(core.SESSION_DAYS, 365);
+    const cookie = core.sessionCookie('owner@example.com');
+    ok(cookie.includes('HttpOnly') && cookie.includes('Secure') && cookie.includes('SameSite=Lax'), cookie);
+    ok(cookie.includes(`Max-Age=${365 * 86400}`), cookie);
+    const pair = cookie.split(';')[0];
+    const req = new Request('https://surf-remote.vercel.app/v1/me', { headers: { cookie: pair } });
+    const info = core.sessionInfo(req);
+    eq(info?.email, 'owner@example.com');
+    ok(typeof info?.iat === 'number' && info.iat > 0, 'has iat for sliding refresh');
+    process.env.SURF_ALLOWED_EMAILS = 'other@example.com';
+    eq(core.sessionInfo(req), null, 'revoked immediately when removed from allow list');
+  } finally {
+    if (prevMaster === undefined) delete process.env.SURF_REMOTE_MASTER; else process.env.SURF_REMOTE_MASTER = prevMaster;
+    if (prevAllow === undefined) delete process.env.SURF_ALLOWED_EMAILS; else process.env.SURF_ALLOWED_EMAILS = prevAllow;
+  }
+});
+
 site.close(); page.close();
 console.log(`\n${pass} passed, ${failed} failed`);
 try { fs.rmSync(HOME, { recursive: true, force: true }); } catch {}

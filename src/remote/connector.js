@@ -31,8 +31,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(`[${new Date().toISOString()}]`, ...a);
 
 export const BEAT_MS = 20000;
+export const BACKOFF_BASE_MS = 2000;
+export const BACKOFF_CAP_MS = 60000;
 export const TOKEN_SKEW_S = 30;
 const LOCK_FAILS = 8, LOCK_WINDOW = 10 * 60000, LOCK_MS = 15 * 60000;
+
+// Exponential backoff capped at `cap` ms (2s, 4s, 8s, 16s, 32s, 60s, 60s...).
+export function backoffMs(attempt, { base = BACKOFF_BASE_MS, cap = BACKOFF_CAP_MS } = {}) {
+  return Math.min(cap, base * 2 ** Math.min(20, Math.max(0, attempt - 1)));
+}
 
 // ---- auth -----------------------------------------------------------------------
 export class Gate {
@@ -131,7 +138,16 @@ function daemonGet(st, p) {
 }
 
 // ---- the connector ----------------------------------------------------------------------
-export async function run({ tunnel: tunnelKind = 'auto', port: wantPort = 0, publicUrl = null } = {}) {
+export async function run({
+  tunnel: tunnelKind = 'auto',
+  port: wantPort = 0,
+  publicUrl = null,
+  startTunnelFn = startTunnel,
+  beatMs = BEAT_MS,
+  backoffBaseMs = BACKOFF_BASE_MS,
+  backoffCapMs = BACKOFF_CAP_MS,
+  onStop = null,
+} = {}) {
   const pair = readPairing(BASE);
   if (!pair) throw new Error('not paired: run "surf remote connect" first');
   const siteOrigin = new URL(pair.site).origin;
@@ -309,28 +325,83 @@ export async function run({ tunnel: tunnelKind = 'auto', port: wantPort = 0, pub
   await new Promise((r, j) => { server.once('error', j); server.listen(wantPort, '127.0.0.1', r); });
   const port = server.address().port;
   log(`listening on 127.0.0.1:${port} for ${siteOrigin}`);
-  if (!tunnelUrl && tunnelKind !== 'none') {
-    tun = await startTunnel(tunnelKind, port, log);
-    tunnelUrl = tun.url;
-  }
-  log(`tunnel: ${tunnelUrl || 'none'}`);
-  const writeRun = () => fs.writeFileSync(F.run, JSON.stringify({ pid: process.pid, port, tunnel: tunnelUrl, site: pair.site, deviceId: pair.deviceId, started: Date.now(), tunnelKind: tun?.kind || (publicUrl ? 'given' : 'none') }), { mode: 0o600 });
-  writeRun();
+  const wantTunnel = !publicUrl && tunnelKind !== 'none';
+  let tunnelFailures = 0, nextTunnelAt = 0;
+  const startedAt = Date.now();
+  const writeRun = () => fs.writeFileSync(F.run, JSON.stringify({
+    pid: process.pid,
+    port,
+    tunnel: tunnelUrl,
+    site: pair.site,
+    deviceId: pair.deviceId,
+    started: startedAt,
+    tunnelKind: tun?.kind || (publicUrl ? 'given' : wantTunnel ? 'reconnecting' : 'none'),
+  }), { mode: 0o600 });
 
-  let failures = 0;
+  async function ensureTunnel(initial = false) {
+    if (!wantTunnel) return true;
+    if (tun && !tun.dead) return true;
+    if (!initial && Date.now() < nextTunnelAt) return false;
+    if (tun && tun.dead) {
+      log('tunnel exited, reconnecting');
+      tunnelUrl = null;
+      tun = null;
+      writeRun();
+    }
+    try {
+      const next = await startTunnelFn(tunnelKind, port, log);
+      tun = next;
+      tunnelUrl = next.url;
+      if (tunnelFailures) log(`tunnel reconnected after ${tunnelFailures} failed attempt(s): ${tunnelUrl}`);
+      else log(`tunnel: ${tunnelUrl}`);
+      tunnelFailures = 0;
+      nextTunnelAt = 0;
+      writeRun();
+      return true;
+    } catch (e) {
+      tunnelFailures++;
+      const wait = backoffMs(tunnelFailures, { base: backoffBaseMs, cap: backoffCapMs });
+      nextTunnelAt = Date.now() + wait;
+      log(`tunnel ${initial ? 'unavailable on start' : 'reconnect failed'} (attempt ${tunnelFailures}, retry in ${Math.round(wait / 1000)}s):`, e.message);
+      if (initial) writeRun();
+      return false;
+    }
+  }
+
+  if (wantTunnel) await ensureTunnel(true);
+  else { log(`tunnel: ${tunnelUrl || 'none'}`); writeRun(); }
+
+  const sleepUntil = async (ms, wake) => {
+    const end = Date.now() + ms;
+    while (!stopping && Date.now() < end) {
+      if (wake && wake()) break;
+      await sleep(Math.min(250, Math.max(25, end - Date.now())));
+    }
+  };
+
+  let beatFailures = 0;
   const loop = async () => {
     while (!stopping) {
+      await ensureTunnel(false);
+      if (stopping) break;
       try {
         await beat();
-        if (failures) log('site reachable again');
-        failures = 0;
+        if (beatFailures) log(`site reconnected after ${beatFailures} failed attempt(s)`);
+        beatFailures = 0;
       } catch (e) {
-        failures++;
-        if (failures === 1 || failures % 15 === 0) log(`heartbeat failed (${failures}):`, e.message);
-        if (e.status === 401 && /removed|unknown/.test(e.message)) { log('this computer was removed on the site; stopping'); await stop(); return; }
+        beatFailures++;
+        if (e.status === 401 && /removed|unknown/.test(e.message)) {
+          log('this computer was removed on the site; stopping');
+          await stop();
+          return;
+        }
+        const wait = backoffMs(beatFailures, { base: backoffBaseMs, cap: backoffCapMs });
+        log(`site unreachable (attempt ${beatFailures}, retry in ${Math.round(wait / 1000)}s):`, e.message);
+        await sleepUntil(wait, () => wantTunnel && (!tun || tun.dead) && Date.now() >= nextTunnelAt);
+        continue;
       }
-      if (tun && tun.dead) { log('tunnel exited, restarting it'); try { tun = await startTunnel(tunnelKind, port, log); tunnelUrl = tun.url; writeRun(); } catch (e) { log('tunnel restart failed:', e.message); } }
-      for (let i = 0; i < BEAT_MS / 500 && !stopping; i++) await sleep(500);
+      const wait = wantTunnel && (!tun || tun.dead) ? Math.min(beatMs, Math.max(250, nextTunnelAt - Date.now())) : beatMs;
+      await sleepUntil(wait, () => wantTunnel && (!tun || tun.dead) && Date.now() >= nextTunnelAt);
     }
   };
   loop();
@@ -346,6 +417,7 @@ export async function run({ tunnel: tunnelKind = 'auto', port: wantPort = 0, pub
     server.close();
     try { if (JSON.parse(fs.readFileSync(F.run, 'utf8')).pid === process.pid) fs.unlinkSync(F.run); } catch {}
     try { if (fs.readFileSync(F.lock, 'utf8') === String(process.pid)) fs.unlinkSync(F.lock); } catch {}
+    onStop?.();
   }
   return { port, get tunnel() { return tunnelUrl; }, stop, beat, gate };
 }
@@ -365,7 +437,12 @@ function lock() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (!lock()) { log('another connector is running'); process.exit(0); }
   const arg = (n) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : undefined; };
-  run({ tunnel: arg('tunnel') || process.env.SURF_REMOTE_TUNNEL || 'auto', port: Number(arg('port') || process.env.SURF_REMOTE_PORT || 0), publicUrl: arg('public-url') || null })
+  run({
+    tunnel: arg('tunnel') || process.env.SURF_REMOTE_TUNNEL || 'auto',
+    port: Number(arg('port') || process.env.SURF_REMOTE_PORT || 0),
+    publicUrl: arg('public-url') || null,
+    onStop: () => setTimeout(() => process.exit(0), 50).unref(),
+  })
     .then((c) => {
       const bye = () => c.stop().finally(() => process.exit(0));
       process.on('SIGINT', bye); process.on('SIGTERM', bye);

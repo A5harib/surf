@@ -38,7 +38,10 @@ function renderProfile(d, p) {
   </div>`;
 }
 
+let pairToggled = false;
 function renderDevices(devices) {
+  const pairBox = $('pairdetails');
+  if (pairBox && !pairToggled) pairBox.open = !devices.length || location.hash === '#pair';
   if (!devices.length) { $('devices').innerHTML = '<div class="empty">No computers yet. Pair one below.</div>'; return; }
   $('devices').innerHTML = devices.map((d) => {
     const ps = (d.status?.profiles || []).slice().sort((a, b) => (b.running - a.running) || a.name.localeCompare(b.name));
@@ -46,10 +49,11 @@ function renderDevices(devices) {
     const rest = ps.length - shown.length;
     return `<div class="card">
       <div class="row"><span class="dot ${d.online ? 'on' : ''}"></span><span class="grow dname">${esc(d.name)}</span>
-        <span class="meta">${d.online ? 'online' : 'offline, seen ' + ago(d.lastSeen)}</span></div>
+        <span class="meta">${d.online ? 'online' : 'offline, seen ' + ago(d.lastSeen)}</span>
+        <button class="btn small danger" data-remove="${esc(d.id)}" data-name="${esc(d.name)}">Remove</button></div>
       ${d.online ? shown.map((p) => renderProfile(d, p)).join('') : ''}
       ${d.online && rest > 0 ? `<details class="profile"><summary class="meta">${rest} more profile${rest === 1 ? '' : 's'}, not running</summary>${ps.filter((p) => !shown.includes(p)).map((p) => renderProfile(d, p)).join('')}</details>` : ''}
-      ${!d.online ? '<div class="note">Run <code>surf remote start</code> on it to bring it online.</div>' : ''}
+      ${!d.online ? '<div class="note">Offline. It reconnects automatically when online, or run <code>surf remote start</code> on it (enable login startup with <code>surf remote autostart on</code>).</div>' : ''}
     </div>`;
   }).join('');
 }
@@ -133,6 +137,14 @@ async function boot() {
     } catch (err) { note.className = 'note bad'; note.textContent = err.message; }
   };
   document.addEventListener('click', async (e) => {
+    const rm = e.target.closest('[data-remove]');
+    if (rm) {
+      if (!confirm(`Remove "${rm.dataset.name}"? Its pairing key is revoked at once and it will need a new code to pair again.`)) return;
+      rm.disabled = true;
+      try { await api('devices/remove', { deviceId: rm.dataset.remove }); toast(`Removed "${rm.dataset.name}".`); await load(); }
+      catch (err) { rm.disabled = false; toast(err.message); }
+      return;
+    }
     const b = e.target.closest('[data-stop]');
     if (!b) return;
     if (!confirm(`Stop the "${b.dataset.profile}" browser on this computer? Agents using it lose their current command.`)) return;
@@ -140,10 +152,13 @@ async function boot() {
     try { toast('Stop: ' + await control(b.dataset.stop, b.dataset.profile, { t: 'stop' })); } catch (err) { toast(err.message); }
     setTimeout(load, 1200);
   });
-  if (location.hash === '#pair') { $('pair').scrollIntoView(); $('code').focus(); }
+  $('pairdetails')?.addEventListener('click', (e) => { if (e.target.closest('summary')) pairToggled = true; });
+  if (location.hash === '#pair') { const pb = $('pairdetails'); if (pb) pb.open = true; $('pair').scrollIntoView(); $('code').focus(); }
   pushState().catch(() => {});
   await load();
   timer = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 5000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') load(); });
+  addEventListener('online', () => load());
 }
 
 boot();

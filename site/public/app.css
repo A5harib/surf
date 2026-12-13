@@ -32,6 +32,7 @@ input.field:focus, .btn:focus-visible { outline: 2px solid var(--amber); outline
 .top .who { margin-left: auto; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 52vw; }
 .wrap { max-width: 760px; margin: 0 auto; padding: 14px 14px 60px; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 26px 2px 10px; font-weight: 700; }
+.sec-toggle { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 26px 2px 10px; font-weight: 700; cursor: pointer; list-style-position: inside; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 14px; margin-bottom: 10px; }
 .card.need { border-color: var(--amber); background: #1e1b12; }
 .need .msg { font-size: 17px; font-weight: 700; margin-bottom: 4px; }

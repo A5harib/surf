@@ -125,7 +125,11 @@ The computer shows up as online, with each surf profile, its open tabs and what 
 
 Day to day:
 
-- `surf remote start` brings the computer online after a reboot. `surf remote stop` takes it offline. `surf remote status` says which.
+- Once paired, credentials stay saved in `remote.json` (user-only permissions). Running `surf remote connect` again reuses the saved pairing without asking for a new code.
+- `surf remote autostart on` installs a per-user logon entry (no admin needed) so the connector starts automatically in the background when you sign in. Turn it off with `surf remote autostart off`.
+- `surf remote start` brings the computer online manually. `surf remote stop` takes it offline. `surf remote status` shows pairing, tunnel, and autostart state.
+- `surf remote unpair` stops the connector, disables autostart, revokes the device on the site, and deletes `remote.json` (you can also press Remove on the dashboard).
+- The connector reconnects automatically with capped exponential backoff when the network, site, or tunnel drops. The phone session stays signed in for 365 days with automatic sliding refresh.
 - An agent runs `surf handoff "GitHub wants you to sign in"` when it needs you. While the computer is online this goes to your phone instead of a desktop window. The command waits, then prints `done: handed back by <you> after 40s` when you press Hand back. Pass `--local` for the desktop window anyway.
 - Every takeover is logged on the dashboard: who opened it, when, which computer and tab, and how it ended.
 

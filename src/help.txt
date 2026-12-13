@@ -92,9 +92,10 @@ SIGN-IN WALLS AND HANDOFF
     popup closed, back to tab 1 -> https://app.example/dashboard
 
 REMOTE MODE (the person away from this computer)
-  surf remote connect     pair with the surf site: prints a code, the person enters it after Google sign-in
-  surf remote start|stop  online or offline; status shows the tunnel. The site lists this computer, its
-                          profiles, tabs and agents, and has a live view and a Stop button for each profile.
+  surf remote connect          pair once with the surf site (reuses saved pairing); prints a code on first pair
+  surf remote start|stop       online or offline; connector reconnects automatically with exponential backoff
+  surf remote status|unpair    show pairing, tunnel and autostart state / revoke and forget this computer
+  surf remote autostart on|off start the connector at login (per-user, no admin)
 
 SEVERAL AGENTS ON ONE PROFILE
   Give each agent its own name: SURF_AGENT=research (or --agent research on any command).

@@ -34,14 +34,16 @@
     <h2>Computers</h2>
     <section id="devices"><div class="empty">Loading.</div></section>
 
-    <h2 id="pair">Pair a computer</h2>
-    <div class="card">
-      <form class="pair" id="pairform" autocomplete="off">
-        <input class="field" id="code" name="code" placeholder="ABCD-2345" maxlength="9" inputmode="text" autocapitalize="characters" spellcheck="false" aria-label="Pairing code">
-        <button class="btn primary">Pair</button>
-      </form>
-      <div class="note" id="pairnote">Run <code>surf remote connect</code> on the computer and type the code it prints.</div>
-    </div>
+    <details id="pairdetails" open>
+      <summary id="pair" class="sec-toggle">Pair a computer</summary>
+      <div class="card">
+        <form class="pair" id="pairform" autocomplete="off">
+          <input class="field" id="code" name="code" placeholder="ABCD-2345" maxlength="9" inputmode="text" autocapitalize="characters" spellcheck="false" aria-label="Pairing code">
+          <button class="btn primary">Pair</button>
+        </form>
+        <div class="note" id="pairnote">Run <code>surf remote connect</code> on the computer once and type the code it prints. After pairing, it stays paired across restarts.</div>
+      </div>
+    </details>
 
     <h2>Notifications</h2>
     <div class="card">

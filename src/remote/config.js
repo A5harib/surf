@@ -3,7 +3,9 @@
 //   remote-run.json  the running connector: pid, local port, tunnel URL. Gone when it stops.
 //   remote.log       the connector's log. Never holds a token, a key or anything typed into a page.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { REPO_HOME } from '../paths.js';
 
 export const DEFAULT_SITE = process.env.SURF_REMOTE_SITE || 'https://surf-remote.vercel.app';
@@ -31,11 +33,24 @@ export function readPairing(base) {
   const p = readJSON(files(base).pair);
   return p && p.site && p.deviceId && p.deviceKey ? p : null;
 }
+function restrictFile(f) {
+  try { fs.chmodSync(f, 0o600); } catch {}
+  if (process.platform === 'win32') {
+    try {
+      const user = process.env.USERNAME || os.userInfo().username;
+      if (user) {
+        const principal = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${user}` : user;
+        execFileSync('icacls', [f, '/inheritance:r', '/grant:r', `${principal}:(R,W)`], { stdio: 'ignore', timeout: 5000, windowsHide: true });
+      }
+    } catch {}
+  }
+}
+
 export function writePairing(base, p) {
   fs.mkdirSync(base, { recursive: true });
   const f = files(base).pair;
   fs.writeFileSync(f, JSON.stringify(p, null, 2), { mode: 0o600 });
-  try { fs.chmodSync(f, 0o600); } catch {}
+  restrictFile(f);
 }
 export function removePairing(base) { try { fs.unlinkSync(files(base).pair); } catch {} }
 

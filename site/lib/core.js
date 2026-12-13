@@ -13,7 +13,8 @@ const env = (n) => {
 };
 
 export const SESSION_COOKIE = '__Host-surf';
-export const SESSION_DAYS = 7;
+export const SESSION_DAYS = 365;
+export const SESSION_REFRESH_MS = 24 * 60 * 60 * 1000;
 export const LIVE_TTL = 90; // seconds. The live page asks for a fresh one every 45 s while it is open.
 
 export function origin(req) {
@@ -58,16 +59,20 @@ export function allowed(email) {
 
 export function sessionCookie(email) {
   const token = seal(sessionKey(master()), { p: 'session', email: email.toLowerCase(), iat: Date.now() }, SESSION_DAYS * 86400);
-  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}`;
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
 }
-export const clearCookie = () => `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+export const clearCookie = () => `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 
-// -> email or null. The allow list is checked again on every request, so removing an email locks it out at once.
-export function sessionEmail(req) {
+// -> { email, iat } or null. The allow list is checked again on every request, so removing an email locks it out at once.
+export function sessionInfo(req) {
   const c = req.headers.get('cookie') || '';
   const mm = c.match(/(?:^|;\s*)__Host-surf=([^;]+)/);
   const s = mm ? unseal(sessionKey(master()), mm[1], 'session') : null;
-  return s && allowed(s.email) ? s.email : null;
+  return s && allowed(s.email) ? { email: s.email, iat: typeof s.iat === 'number' ? s.iat : 0 } : null;
+}
+
+export function sessionEmail(req) {
+  return sessionInfo(req)?.email || null;
 }
 
 // Session calls that change something must come from a page on this site.

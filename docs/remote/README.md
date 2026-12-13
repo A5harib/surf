@@ -18,7 +18,7 @@ The phone talks to the site over HTTPS for everything except the live picture. T
 
 ## Sign-in
 
-Google sign-in runs through the Clerk development instance a5-mcp already uses, so no Google Cloud setting changed. After Clerk confirms a verified Google email, the site checks it against `SURF_ALLOWED_EMAILS`, revokes the Clerk session and sets its own cookie `__Host-surf`: HMAC-sealed, seven days, `SameSite=Strict`, HTTP only. Writes also need a matching Origin header.
+Google sign-in runs through the Clerk development instance a5-mcp already uses, so no Google Cloud setting changed. After Clerk confirms a verified Google email, the site checks it against `SURF_ALLOWED_EMAILS`, revokes the Clerk session and sets its own cookie `__Host-surf`: HMAC-sealed, 365 days with sliding refresh on `GET /v1/me` (refreshed whenever older than 24 hours), `SameSite=Lax`, HTTP only, Secure. Every request re-checks `SURF_ALLOWED_EMAILS`, and writes also require a matching Origin header.
 
 ## Keys
 
@@ -37,9 +37,18 @@ The phone asks the site for a token for one computer and profile. The claims are
 
 Eight bad tokens from one address in ten minutes lock that address out for fifteen. The address comes from the last `X-Forwarded-For` entry, the one the tunnel added, so a caller cannot pick it.
 
-## Pairing
+## Pairing, reconnect, unpair, and autostart
 
-`surf remote connect` asks the site for an eight-character code (no I, L, O, 0 or 1) and polls with a secret only it knows. The signed-in person types the code on the dashboard. The next poll hands the computer its id and device key, once. Codes last ten minutes. The site limits code requests per address and failed claims per account.
+`surf remote connect` asks the site for an eight-character code (no I, L, O, 0 or 1) and polls with a secret only it knows. The signed-in person types the code on the dashboard. The next poll hands the computer its id and device key, once, which are saved to `remote.json` (mode `0600`, plus current-user-only ACL via `icacls` on Windows). Codes last ten minutes. The site limits code requests per address and failed claims per account.
+
+Later `surf remote connect` calls reuse `remote.json` with no new code (pass `--force` to pair anew). `surf remote status` shows pairing, online/tunnel, and autostart state. `surf remote unpair` stops the connector, disables autostart, revokes the device on the site (`POST /v1/device/unpair`), and deletes `remote.json`; the dashboard also has a Remove button (`POST /v1/devices/remove`).
+
+The connector never exits on transient tunnel or site failures: if the tunnel is unavailable at boot (before Tailscale or Wi-Fi is up), drops mid-run, or the site is unreachable, it retries forever with capped exponential backoff (2 s up to 60 s) and only stops if the computer is explicitly revoked (HTTP 401 removed/unknown).
+
+`surf remote autostart on` / `off` manages a per-user, no-admin logon entry:
+- Windows: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\surf-remote.vbs` (hidden via `wscript`, no console window).
+- macOS: `~/Library/LaunchAgents/com.surf.remote.plist`.
+- Linux: `~/.config/autostart/surf-remote.desktop`.
 
 ## Takeovers
 
