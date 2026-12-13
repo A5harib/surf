@@ -100,8 +100,6 @@ function leanHeadlessFlags() {
     '--disable-ipc-flooding-protection',
     '--disk-cache-size=1048576',
     '--media-cache-size=1',
-    '--renderer-process-limit=1',
-    '--disable-site-isolation-trials',
     `--enable-features=${LEAN_ENABLE_FEATURES}`,
     `--disable-features=${LEAN_DISABLE_FEATURES}`,
     '--js-flags=--lite-mode --optimize-for-size',
@@ -342,6 +340,7 @@ export class Session {
     this.t = {};          // debounce timers
     this.seen = new WeakSet();
     this.lifecycle = new TabLifecycle(this);
+    this.onTabsChanged = () => { this.#snap(); this.#persist(); };
   }
 
   // commands.js assigns s.current directly; the setter keeps the "which tab" bookmark fresh.
@@ -500,7 +499,8 @@ export class Session {
   #persist() {
     if (!this.pid) return;
     try {
-      fs.writeFileSync(CHROME_STATE, JSON.stringify({ pid: this.pid, port: this.port, headed: this.headed, started: this.startedAt, tabs: this.tabs, cur: this.cur, ext: !!this.extDebug }));
+      const hibernated = this.lifecycle.exportHibernated();
+      fs.writeFileSync(CHROME_STATE, JSON.stringify({ pid: this.pid, port: this.port, headed: this.headed, started: this.startedAt, tabs: this.tabs, cur: this.cur, ext: !!this.extDebug, ...(hibernated.length ? { hibernated } : {}) }));
     } catch {}
   }
 
@@ -723,6 +723,10 @@ export class Session {
     this.startedAt = (ours && st.started) || Date.now();
     this.reattached = true;
     this.extDebug = !!(ours && st.ext);
+    if (ours && Array.isArray(st.hibernated) && st.hibernated.length) {
+      this.lifecycle.importHibernated(st.hibernated);
+      this.#snap();
+    }
     if (this.headed && !this.context.pages().length) { // windowless leftover of a closed visible window
       await this.close();
       return false;

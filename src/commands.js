@@ -73,7 +73,7 @@ export const ALIASES = {
   logs: 'console', cookie: 'cookies', link: 'links', approve: 'gate',
 };
 // These must not launch a browser just to answer.
-export const NO_BROWSER = new Set(['status', 'stop', 'show', 'hide', 'dialog', 'ext', 'sync', 'auth', 'login', 'gate', 'agents', 'kill-agent']);
+export const NO_BROWSER = new Set(['status', 'stop', 'show', 'hide', 'dialog', 'ext', 'sync', 'auth', 'login', 'gate', 'doctor', 'agents', 'kill-agent']);
 
 export async function run(s, { cmd, args, flags }) {
   const name = ALIASES[cmd] || cmd;

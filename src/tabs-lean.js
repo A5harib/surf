@@ -19,9 +19,9 @@ const restorable = (u) => /^https?:/i.test(u || '');
 export function hotTabLimit() {
   if (process.env.SURF_TAB_LIFECYCLE === '0') return 0;
   const raw = process.env.SURF_HOT_TABS;
-  if (raw === undefined || raw === '') return 2;
+  if (raw === undefined || raw === '') return 1;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 2;
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1;
 }
 
 export function lifecycleEnabled() {
@@ -112,6 +112,33 @@ export class TabLifecycle {
     return this.slots.filter((e) => e.kind === 'hibernated').length;
   }
 
+  // Snapshot hibernated entries with their slot index so a daemon restart that reattaches to
+  // running Chrome preserves every hibernated tab in place.
+  exportHibernated() {
+    this.syncLive();
+    const out = [];
+    this.slots.forEach((e, idx) => {
+      if (e.kind === 'hibernated' && e.url) {
+        out.push({ idx, url: e.url, title: e.title || '', agent: e.agent || '' });
+      }
+    });
+    return out;
+  }
+
+  importHibernated(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    this.syncLive();
+    const liveUrls = new Set(this.slots.filter((e) => e.kind === 'live').map((e) => { try { return e.page.url(); } catch { return ''; } }));
+    const sorted = [...list].sort((a, b) => (a.idx ?? 0) - (b.idx ?? 0));
+    for (const h of sorted) {
+      if (!h?.url || liveUrls.has(h.url)) continue;
+      if (this.slots.some((e) => e.kind === 'hibernated' && e.url === h.url)) continue;
+      const entry = { kind: 'hibernated', url: h.url, title: h.title || '', agent: h.agent || '' };
+      const pos = Math.max(0, Math.min(this.slots.length, Number.isInteger(h.idx) ? h.idx : this.slots.length));
+      this.slots.splice(pos, 0, entry);
+    }
+  }
+
   touch(page) {
     if (!page || page.isClosed()) return;
     this.lastUsed.set(page, Date.now());
@@ -125,8 +152,25 @@ export class TabLifecycle {
     try {
       c = await this.s.context.newCDPSession(page);
       this.cdpCache.set(page, c);
-      c.once?.('close', () => { this.cdpCache.delete(page); this.frozen.delete(page); this.animPaused.delete(page); this.animEnabled.delete(page); });
-      page.once('close', () => { this.cdpCache.delete(page); this.frozen.delete(page); this.animPaused.delete(page); this.animEnabled.delete(page); });
+      const onNav = (f) => {
+        if (f !== page.mainFrame()) return;
+        // Cross-process navigation swaps the renderer; drop the old CDP session so Animation/Lifecycle
+        // commands target the new renderer process cleanly.
+        const old = this.cdpCache.get(page);
+        drop();
+        if (old) old.detach().catch(() => {});
+      };
+      const drop = () => {
+        this.cdpCache.delete(page);
+        this.frozen.delete(page);
+        this.animPaused.delete(page);
+        this.animEnabled.delete(page);
+        page.off?.('framenavigated', onNav);
+        page.off?.('close', drop);
+      };
+      c.once?.('close', drop);
+      page.once('close', drop);
+      page.on('framenavigated', onNav);
       return c;
     } catch {
       return null;
@@ -202,24 +246,24 @@ export class TabLifecycle {
     try {
       await c.send('Page.setWebLifecycleState', { state: 'frozen' });
       this.frozen.add(page);
-      await c.send('Memory.forciblyPurgeJavaScriptMemory').catch(() => {});
     } catch {}
   }
 
   async pressure(page) {
     const now = Date.now();
-    if (now - this.lastPressure < 1200) return;
+    if (now - this.lastPressure < 1500) return;
     this.lastPressure = now;
     const target = page && !page.isClosed() ? page : this.s.context?.pages().find((p) => !p.isClosed());
     if (!target) return;
     const c = await this.#cdpFor(target);
     if (!c) return;
     try {
-      await c.send('Memory.simulatePressureNotification', { level: 'critical' });
+      await c.send('Memory.simulatePressureNotification', { level: 'moderate' });
     } catch {}
   }
 
-  // Protected live pages: current tab, every active agent's current tab, or pages with popup relationships.
+  // Protected live pages: current tab, every active agent's current tab, plus any popup and its opener
+  // (freezing an opener or popup in the same browsing context group can stall or crash the active tab).
   #protectedSet() {
     const prot = new Set();
     if (this.s._cur && !this.s._cur.isClosed()) prot.add(this.s._cur);
@@ -229,10 +273,21 @@ export class TabLifecycle {
         if (a.cur && !a.cur.isClosed()) prot.add(a.cur);
       }
     }
+    if (this.s.context) {
+      for (const p of this.s.context.pages()) {
+        if (p.isClosed()) continue;
+        let op = null;
+        try { op = p._opener || null; } catch {}
+        if (op && !op.isClosed()) {
+          prot.add(p);
+          prot.add(op);
+        }
+      }
+    }
     return prot;
   }
 
-  scheduleReconcile(delayMs = 150) {
+  scheduleReconcile(delayMs = 350) {
     if (!lifecycleEnabled() || this.s.headed) return;
     clearTimeout(this.reconcileTimer);
     this.reconcileTimer = setTimeout(() => {
@@ -297,14 +352,31 @@ export class TabLifecycle {
         }
       }
 
-      // Freeze any remaining inactive background tabs (Tier 1).
-      for (const e of this.slots) {
-        if (e.kind === 'live' && !prot.has(e.page) && !e.page.isClosed()) {
-          await this.freeze(e.page);
-        }
+      // Freeze any remaining inactive background tabs (Tier 1), skipping tabs that share an origin
+      // with a protected active tab (shared AgentCluster in a consolidated renderer process).
+      // Ensure the active tab is brought to front first so background tabs transition to hidden
+      // (Chromium only allows Page.setWebLifecycleState('frozen') on hidden pages).
+      const protOrigins = new Set();
+      for (const p of prot) {
+        try { protOrigins.add(new URL(p.url()).origin); } catch {}
       }
+      const toFreeze = [];
+      for (const e of this.slots) {
+        if (e.kind !== 'live' || prot.has(e.page) || e.page.isClosed()) continue;
+        let orig = '';
+        try { orig = new URL(e.page.url()).origin; } catch {}
+        if (orig && protOrigins.has(orig)) continue;
+        toFreeze.push(e.page);
+      }
+      if (toFreeze.length && this.s._cur && !this.s._cur.isClosed()) {
+        await this.s._cur.bringToFront().catch(() => {});
+      }
+      for (const p of toFreeze) await this.freeze(p);
 
-      if (hibernatedAny || liveCount > 1) {
+      if (hibernatedAny) {
+        this.s.onTabsChanged?.();
+      }
+      if (hibernatedAny || toFreeze.length) {
         await this.pressure(this.s._cur);
       }
     } finally {
