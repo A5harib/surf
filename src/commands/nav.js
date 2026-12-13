@@ -65,12 +65,20 @@ export const commands = {
   // An agent (--agent) sees only its own tabs; --all lists every tab with its owner.
   async tabs(s, a, f = {}) {
     await s.ensure();
+    const root = s.root || s;
     const all = f.all && s.ownerOf;
-    const rows = await Promise.all((all ? (s.root || s).pages() : s.pages()).map(async (p, i) => {
-      // A busy background tab can be slow to answer: wait a little longer, then fall back to the last title we saw.
-      const t = await race(p.title().catch(() => ''), p === s.current ? 400 : 1200);
-      if (t) TITLES.set(p, t);
-      const title = t || TITLES.get(p) || '';
+    const list = root.lifecycle ? root.lifecycle.entries(s.agent || '', !!all) : (all ? root.pages() : s.pages()).map((p) => ({ kind: 'live', page: p }));
+    const rows = await Promise.all(list.map(async (e, i) => {
+      if (e.kind === 'hibernated') {
+        const title = e.title || '(untitled)';
+        return `  ${i + 1}  ${clip(title, 80)}  ${shortUrl(e.url)}  [hibernated]${all ? `  [${e.agent || 'no agent'}]` : ''}`;
+      }
+      const p = e.page;
+      // A busy or frozen background tab can be slow to answer: use cached title if frozen, else wait briefly.
+      const frozen = root.lifecycle?.frozen?.has(p);
+      const t = frozen ? (TITLES.get(p) || root.lifecycle.titles.get(p) || '') : await race(p.title().catch(() => ''), p === s.current ? 400 : 1200);
+      if (t) { TITLES.set(p, t); root.lifecycle?.titles.set(p, t); }
+      const title = t || TITLES.get(p) || root.lifecycle?.titles.get(p) || '';
       return `${p === s.current ? '*' : ' '} ${i + 1}  ${clip(title || '(untitled)', 80)}  ${shortUrl(p.url())}${all ? `  [${s.ownerOf(p) || 'no agent'}]` : ''}`;
     }));
     if (!rows.length) rows.push('no tabs');
@@ -80,33 +88,60 @@ export const commands = {
   // tab <n> | tab new [url] | tab close [n]
   async tab(s, [a, b], f) {
     await s.ensure();
-    const pick = (n) => {
-      const p = s.pages()[Number(n) - 1];
-      if (!p) throw new Error(`no tab ${n}. Tabs are numbered from 1, run "surf tabs".`);
-      return p;
+    const root = s.root || s;
+    const getEntries = () => (root.lifecycle ? root.lifecycle.entries(s.agent || '', false) : s.pages().map((p) => ({ kind: 'live', page: p })));
+    const pickEntry = (n) => {
+      const e = getEntries()[Number(n) - 1];
+      if (!e) throw new Error(`no tab ${n}. Tabs are numbered from 1, run "surf tabs".`);
+      return e;
     };
     if (a === 'new') {
       s.current = await s.context.newPage();
       if (b) await netReady?.().catch(() => {});
       if (b) await s.current.goto(normalizeUrl(b), { waitUntil: 'domcontentloaded' });
+      const title = await race(s.current.title().catch(() => ''), 400);
+      if (title) { TITLES.set(s.current, title); root.lifecycle?.titles.set(s.current, title); }
+      root.lifecycle?.touch(s.current);
+      root.lifecycle?.scheduleReconcile(100);
       return registry.tabs(s);
     }
     if (a === 'close') {
-      const before = s.pages();
-      const p = b !== undefined ? pick(b) : s.current;
-      const i = before.indexOf(p), wasCurrent = p === s.current;
+      const before = getEntries();
+      const target = b !== undefined ? pickEntry(b) : before.find((e) => e.kind === 'live' && e.page === s.current) || before.at(-1);
+      if (!target) throw new Error('no tab to close.');
+      const i = before.indexOf(target);
+      if (target.kind === 'hibernated') {
+        root.lifecycle.removeEntry(target);
+        const now = s.current && !s.current.isClosed() ? s.current : s.pages()[0];
+        return `closed tab ${i + 1}${now ? `, now on tab ${tabNo(s, now)} -> ${shortUrl(now.url())}` : ''}`;
+      }
+      const p = target.page;
+      const wasCurrent = p === s.current;
       QUIET_CLOSE.add(p);
       await p.close({ runBeforeUnload: false });
       const rest = s.pages();
       // Choose the neighbour ourselves; s.page() would wait on a slow tab or relaunch.
       if (!rest.length) s.current = await s.context.newPage();
-      else if (wasCurrent) s.current = rest[Math.min(Math.max(i, 0), rest.length - 1)];
+      else if (wasCurrent) {
+        const next = rest[Math.min(Math.max(i, 0), rest.length - 1)];
+        await root.lifecycle?.wake(next);
+        s.current = next;
+      }
       const now = s.current;
       return `closed tab ${i + 1}, now on tab ${tabNo(s, now)} -> ${shortUrl(now.url())}`;
     }
-    const p = pick(a);
+    const entry = pickEntry(a);
+    let p;
+    if (entry.kind === 'hibernated') {
+      p = await root.lifecycle.restoreEntry(entry, s);
+      if (!p) throw new Error(`could not restore tab ${a}`);
+    } else {
+      p = entry.page;
+      await root.lifecycle?.wake(p);
+    }
     s.current = p;
     await p.bringToFront();
+    root.lifecycle?.scheduleReconcile(100);
     return brief(p);
   },
 };

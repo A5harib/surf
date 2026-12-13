@@ -27,6 +27,7 @@ import { PROFILE, CHROME_STATE } from './paths.js';
 import * as fedcm from './fedcm.js';
 import { extList, loadAll, soloState } from './extensions.js';
 import * as hints from './hints.js';
+import { TabLifecycle } from './tabs-lean.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIN = process.platform === 'win32';
@@ -54,6 +55,9 @@ const LEAN_DISABLE_FEATURES = [
   'SpareRendererForSitePerProcess',
   'BackForwardCache',
   'WebUIOmniboxPopup',
+  'WebUIOmniboxFullPopup',
+  'WebUIOmniboxAimPopup',
+  'OmniboxAimPopup',
   'PreloadTopChromeWebUI',
   'InitialWebUI',
   'TabSearchPreload',
@@ -71,6 +75,12 @@ const LEAN_DISABLE_FEATURES = [
   'PaintHolding',
   'PreloadMediaEngagementData',
   'CalculateNativeWinOcclusion',
+].join(',');
+
+const LEAN_ENABLE_FEATURES = [
+  'NetworkServiceInProcess2',
+  'OmniboxAimPopupDeferCreation',
+  'OmniboxWebUIPopupDeferCreation',
 ].join(',');
 
 function leanHeadlessFlags() {
@@ -92,7 +102,7 @@ function leanHeadlessFlags() {
     '--media-cache-size=1',
     '--renderer-process-limit=1',
     '--disable-site-isolation-trials',
-    '--enable-features=NetworkServiceInProcess2',
+    `--enable-features=${LEAN_ENABLE_FEATURES}`,
     `--disable-features=${LEAN_DISABLE_FEATURES}`,
     '--js-flags=--lite-mode --optimize-for-size',
   ];
@@ -331,11 +341,18 @@ export class Session {
     this.notice = null;   // one-line "what just happened" for the next command's result
     this.t = {};          // debounce timers
     this.seen = new WeakSet();
+    this.lifecycle = new TabLifecycle(this);
   }
 
   // commands.js assigns s.current directly; the setter keeps the "which tab" bookmark fresh.
   get current() { return this._cur; }
-  set current(p) { this._cur = p; this.#snap(); }
+  set current(p) {
+    this._cur = p;
+    this.lifecycle.touch(p);
+    this.lifecycle.wake(p).catch(() => {});
+    this.lifecycle.scheduleReconcile();
+    this.#snap();
+  }
 
   // Simple facts for `status`.
   info() {
@@ -347,7 +364,7 @@ export class Session {
       pid: mode === 'person' ? this.person.pid : up ? this.pid : null,
       port: up ? this.port : null,
       profile: PROFILE,
-      tabs: up ? this.pages().length : 0,
+      tabs: up ? this.pages().length + this.lifecycle.hibernatedCount() : 0,
       uptimeSec: mode === 'person' ? Math.round((Date.now() - this.person.started) / 1000) : up ? Math.round((Date.now() - this.startedAt) / 1000) : 0,
       reattached: this.reattached,
     };
@@ -416,8 +433,13 @@ export class Session {
   }
 
   async #toPerson(extra) {
+    const urlsNow = this.lifecycle.allUrls();
     const ps = this.pages();
-    if (ps.length) { this.tabs = ps.map((p) => p.url()); this.cur = Math.max(0, ps.indexOf(this._cur)); }
+    if (urlsNow.length) {
+      const curUrl = this._cur && !this._cur.isClosed() ? this._cur.url() : '';
+      this.tabs = urlsNow;
+      this.cur = Math.max(0, urlsNow.indexOf(curUrl));
+    } else if (ps.length) { this.tabs = ps.map((p) => p.url()); this.cur = Math.max(0, ps.indexOf(this._cur)); }
     else if (!this.tabs.length) { const st = readChromeState(); if (st?.tabs?.length && !alive(st.pid)) { this.tabs = st.tabs; this.cur = st.cur || 0; } }
     await this.close(); // keeps this.tabs for the way back
     await this.personExit;
@@ -466,8 +488,10 @@ export class Session {
     if (!this.context || this.closing) return;
     const ps = this.context.pages();
     if (!ps.length) return; // window closed: keep what we had, that is what we restore
-    this.tabs = ps.map((p) => p.url());
-    this.cur = Math.max(0, ps.indexOf(this._cur));
+    const urls = this.lifecycle.allUrls();
+    this.tabs = urls.length ? urls : ps.map((p) => p.url());
+    const curUrl = this._cur && !this._cur.isClosed() ? this._cur.url() : '';
+    this.cur = Math.max(0, this.tabs.indexOf(curUrl));
     const key = JSON.stringify([this.tabs, this.cur]);
     if (this.hist.at(-1)?.key !== key) { this.hist.push({ t: Date.now(), key, tabs: this.tabs, cur: this.cur }); if (this.hist.length > 30) this.hist.shift(); }
     this.#later('persist', 500, () => this.#persist());
@@ -483,10 +507,12 @@ export class Session {
   #track(p) {
     if (this.seen.has(p)) return;
     this.seen.add(p);
-    if (!this.headed && this.ua) this.context.newCDPSession(p).then((c) => c.send('Emulation.setUserAgentOverride', this.ua)).catch(() => {});
+    this.lifecycle.touch(p);
+    if (!this.headed && this.ua && !this.hints) this.context.newCDPSession(p).then((c) => c.send('Emulation.setUserAgentOverride', this.ua)).catch(() => {});
     fedcm.hook(this.context, p).catch(() => {}); // FedCM sign-in dialogs: reported, answered with surf fedcm
-    p.on('framenavigated', (f) => { if (f === p.mainFrame()) this.#snap(); });
+    p.on('framenavigated', (f) => { if (f === p.mainFrame()) { this.lifecycle.touch(p); this.#snap(); } });
     p.on('close', () => { // closing a window fires one per tab, so remember when the burst began
+      if (this.lifecycle.closing.has(p)) return;
       const now = Date.now();
       if (now - this.lastClose > 1500) this.closeAt = now;
       this.lastClose = now;
@@ -505,13 +531,15 @@ export class Session {
     this.pid = pid || null;
     this.port = port;
     this.closing = false;
+    this.lifecycle.reset();
     browser.on('disconnected', () => this.#gone(browser));
     this.hints?.close(); this.hints = null;
     if (!headed && this.ua) this.hints = await hints.start(ws, this.ua, (m) => console.log(`[${new Date().toISOString()}] ${m}`)).catch(() => null);
-    this.context.on('page', (p) => { this.#track(p); this._cur = p; this.#snap(); });
+    this.context.on('page', (p) => { this.#track(p); this._cur = p; this.lifecycle.scheduleReconcile(); this.#snap(); });
     for (const p of this.context.pages()) this.#track(p);
     const pages = this.context.pages();
     this._cur = pages[pages.length - 1] || await this.context.newPage();
+    this.lifecycle.syncLive();
     await this.#reapplyFast();
   }
 
@@ -761,6 +789,7 @@ export class Session {
       const pages = this.context.pages();
       this._cur = pages[pages.length - 1] || await this.context.newPage();
     }
+    await this.lifecycle.wake(this._cur);
     return this._cur;
   }
 
@@ -772,6 +801,7 @@ export class Session {
     const b = this.browser;
     const pid = this.pid;
     this.closing = true;
+    this.lifecycle.reset();
     clearTimeout(this.t.snap); clearTimeout(this.t.persist);
     if (b) {
       try {
@@ -794,8 +824,13 @@ export class Session {
 
   // Swap headless <-> headed on the same profile, keeping open tabs.
   async #swap(headed) {
+    const urlsNow = this.lifecycle.allUrls();
     const ps = this.pages();
-    if (ps.length) { this.tabs = ps.map((p) => p.url()); this.cur = Math.max(0, ps.indexOf(this._cur)); }
+    if (urlsNow.length) {
+      const curUrl = this._cur && !this._cur.isClosed() ? this._cur.url() : '';
+      this.tabs = urlsNow;
+      this.cur = Math.max(0, urlsNow.indexOf(curUrl));
+    } else if (ps.length) { this.tabs = ps.map((p) => p.url()); this.cur = Math.max(0, ps.indexOf(this._cur)); }
     const { tabs, cur } = this;
     await this.close();
     await this.launch(headed, tabs, cur);
