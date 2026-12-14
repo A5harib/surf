@@ -47,8 +47,10 @@ BROWSER
   surf back | forward | reload | url | title
   surf tabs | tab <n> | tab new [url] | tab close [n]      tabs count from 1
   surf show / hide                 visible window to sign in / back to headless
-  surf handoff [message] [--url glob] [--text s] [--gone target] [--timeout s] [--window]
-                                   a person does one step in a visible window, you wait
+  surf handoff start [message] [--url glob] [--text s] [--gone target] [--timeout s] [--open]
+                                   starts a live view of the tab and prints a clickable link at once
+  surf handoff wait [--timeout s]  waits for the active handoff to finish (also: url, cancel)
+  surf handoff [message] [...]     one-step blocking handoff (opens a live browser window and waits)
   surf status | done [--keep] | stop
                                    done closes your tabs and stops headless Chrome if no other agent or window needs it
   surf tabs --all                  every tab with the agent that owns it
@@ -63,21 +65,25 @@ SIGN-IN WALLS AND HANDOFF
   If the site refuses the tick, surf says so and stops trying there for 10 minutes. Do not retry in
   a loop: wait, slow down (60 to 90s between form submits on one site), then open the page again.
   SURF_CAPTCHA=off leaves every box alone.
-  Picture puzzle, 2FA code, email link, passkey: ask the user, then run
-    surf handoff "solve the puzzle"
-  A small window opens showing your tab live. The person clicks and types in it; it is the same
-  headless tab, so nothing restarts and nothing reloads (a half-filled form stays as it is).
-  It ends when the CAPTCHA that was on the page is passed, or --url matches, --text appears,
-  --gone disappears, the person presses Done or closes the window, or --timeout seconds pass
-  (default 600). It prints which one, then you carry on in the same tab: press the final button yourself.
+  Picture puzzle, 2FA code, email link, passkey: run
+    surf handoff start "solve the puzzle"
+  It returns a clickable link right away (the direct surf-remote takeover link when remote mode is
+  online, or a local http://127.0.0.1:PORT/?t=... fallback if offline). Send that link to the user
+  so they can click it in their browser or phone, then run:
+    surf handoff wait --timeout 600
+  The link shows your exact headless tab live: nothing restarts and nothing reloads (a half-filled
+  form stays as it is). It ends when the CAPTCHA that was on the page is passed, or --url matches,
+  --text appears, --gone disappears, the person presses Done or closes the tab, or --timeout seconds
+  pass (default 600). Then carry on in the same tab: press the final button yourself.
+  Plain `surf handoff "solve the puzzle"` (without `start`) opens a live Chrome window and blocks in
+  one call. `surf handoff url` shows the active link; `surf handoff cancel` stops it.
   --window is the old way: Chrome restarts with a real window and the tabs reload. Use it only for
   passkeys, the password manager or a file picker. Google sign-in needs surf show instead.
   Your own commands wait until the handoff ends; other agents keep working (only --window stops them).
-  Give your shell a long timeout or run it in the background.
-  Remote mode on (surf remote start): the handoff is a takeover instead. The person gets a push
-  notification with your message, opens the tab live on their phone, and presses Hand back. The
-  handoff prints "done: handed back by <email> after Ns" and you carry on. Write the message for a
-  phone lock screen: "GitHub wants you to sign in". --local keeps the window on this computer.
+  Give `surf handoff wait` a long timeout or run it in the background.
+  Remote mode on (surf remote start): the handoff also opens as a takeover on the surf site (with
+  phone push if subscribed), in parallel with the local link. Whichever the user finishes first ends
+  the handoff. --local skips the remote takeover.
   snap and wait repeat one hint line while a CAPTCHA on the page is still unpassed.
   After open and after actions surf adds one hint line when it sees a wall:
     hint: CAPTCHA detected (recaptcha: only when ticking the box was not enough) | bot check detected | login page | sign-up form

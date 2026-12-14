@@ -17,6 +17,9 @@ import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { capture } from '../shot.js';
 import { emit } from '../events.js';
+import { HOME } from '../paths.js';
+import { readPairing, baseOf, takeoverUrl } from './config.js';
+import { apiKey, requestSig } from './sign.js';
 import { homeData } from './home.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -61,20 +64,68 @@ function browserState() {
 }
 
 // ---- takeovers -----------------------------------------------------------------
-export const takeovers = new Map(); // id -> { id, page, msg, agent, started, done, by, viewers }
+export const takeovers = new Map(); // id -> { id, page, msg, agent, started, done, by, viewers, siteId, siteUrl, ready, resolveReady }
+
+// Called by daemon.js when connector.js gets the site's takeover id back from POST /v1/device/takeover.
+export function ackTakeover(id, siteId, url) {
+  const t = takeovers.get(id);
+  if (!t || !url) return false;
+  t.siteId = siteId || t.siteId;
+  t.siteUrl = url;
+  t.resolveReady?.(url);
+  return true;
+}
+
+// Fallback registration directly against the site when the daemon started <20s ago and the connector
+// has not yet subscribed to this daemon's /events stream. POST /v1/device/takeover is idempotent on remoteId.
+async function registerDirect(t, profile, title, url) {
+  const pair = readPairing(baseOf(HOME));
+  if (!pair) return null;
+  const route = '/v1/device/takeover';
+  const body = JSON.stringify({ op: 'start', id: t.id, profile, msg: t.msg, agent: t.agent || '', title: title || '', url: url || '' });
+  const ts = Date.now();
+  const r = await fetch(new URL(route, pair.site), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-surf-device': pair.deviceId, 'x-surf-ts': String(ts), 'x-surf-sig': requestSig(apiKey(pair.deviceKey), { method: 'POST', path: route, ts, body }) },
+    body,
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!r.ok) return null;
+  const j = await r.json().catch(() => ({}));
+  if (!j?.id) return null;
+  const link = takeoverUrl(pair.site, pair.deviceId, profile, j.id);
+  ackTakeover(t.id, j.id, link);
+  return link;
+}
 
 // Called by the handoff when a paired connector is running. Returns what handoffLive needs from a view.
 export async function startTakeover({ page, msg, agent }) {
   const id = crypto.randomBytes(9).toString('base64url');
-  const t = { id, page, msg, agent: agent || '', started: Date.now(), done: false, by: null, viewers: new Set() };
+  let resolveReady;
+  const ready = new Promise((r) => { resolveReady = r; });
+  const profile = S?.profile || 'default';
+  const title = await titleOf(page, 600);
+  const pageUrl = shortUrl(page.url());
+  const t = { id, page, msg, agent: agent || '', started: Date.now(), done: false, by: null, viewers: new Set(), siteId: null, siteUrl: null, ready, resolveReady };
   takeovers.set(id, t);
-  fire('takeover-start', { id, msg, agent: t.agent, profile: S?.profile || 'default', title: await titleOf(page, 600), url: shortUrl(page.url()) });
+  fire('takeover-start', { id, msg, agent: t.agent, profile, title, url: pageUrl });
   return {
-    url: `takeover ${id} (open it from the surf site)`,
+    get url() { return t.siteUrl || `takeover ${id} (open it from the surf site)`; },
+    get siteUrl() { return t.siteUrl; },
     mode: 'remote',
     id,
     state: { get page() { return t.page; } },
     blocked: 0,
+    async waitUrl(ms = 3500) {
+      if (t.siteUrl) return t.siteUrl;
+      // Fast path: connector already watches /events and acks within ~150-300ms.
+      const fast = await race(t.ready, Math.min(600, ms));
+      if (fast) return fast;
+      if (t.done || !takeovers.has(id)) return t.siteUrl;
+      // Cold daemon path: connector hasn't subscribed yet; register idempotently so we still return the link right away.
+      const direct = registerDirect(t, profile, title, pageUrl).catch(() => null);
+      return (await race(Promise.race([t.ready, direct.then((u) => u || t.ready)]), Math.max(200, ms - 600))) || t.siteUrl || null;
+    },
     async show(p) { t.page = p; await Promise.all([...t.viewers].map((v) => v.attach(p).catch(() => {}))); },
     async tabs() { for (const v of t.viewers) v.sendTabs(true).catch(() => {}); },
     async front() { for (const v of t.viewers) v.front(); },
@@ -84,6 +135,7 @@ export async function startTakeover({ page, msg, agent }) {
     async close(goodbye, reason) {
       if (!takeovers.has(id)) return;
       takeovers.delete(id);
+      t.resolveReady?.(null);
       for (const v of t.viewers) v.takeoverEnded(goodbye, reason);
       fire('takeover-end', { id, reason: reason || 'ended', by: t.by || '', ms: Date.now() - t.started });
     },

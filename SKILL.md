@@ -53,17 +53,16 @@ Never ask for a password and never type one the user did not give you for this t
   submits and confirm each one landed before the next. Ten submits in ten minutes is what gets an
   account a CAPTCHA on every page.
 - Picture puzzle, verification code, email link (surf prints a `hint:` line when it sees one):
-  run `surf handoff "what the person should do"`. A small window shows your tab live and the person
-  works in it. It is the same headless tab: nothing restarts or reloads, so a half-filled form survives.
-  With a CAPTCHA on the page it ends by itself once the CAPTCHA is passed; otherwise pass `--url`,
-  `--text` or `--gone`, or the person presses Done. Then you press the final button yourself.
-  Give the shell call a long timeout (up to 10 min) or run it in the background.
+  1. Run `surf handoff start "what the person should do"` (with `--url`, `--text`, or `--gone` if needed;
+     for a CAPTCHA it ends automatically once passed). It returns immediately with a clickable `url:` link
+     (the direct `surf-remote` takeover link when remote mode is online, or a local link if offline).
+  2. Send that clickable link to the user in your message so they can click it in their browser (or phone) and finish fast.
+  3. Run `surf handoff wait --timeout 600` (give the shell call a long timeout or run it in the background).
+  It is the same headless tab: nothing restarts or reloads, so a half-filled form survives. Once it finishes,
+  press the final button yourself. Use `surf handoff url` to re-read the link or `surf handoff cancel` to abort.
   `--window` restarts Chrome with a real window and reloads the tabs: only for passkeys or file pickers.
   It runs while other agents are busy, and they keep working. `surf snap` and `surf wait` repeat the
   hint while a CAPTCHA is still unpassed, so check there if an earlier reply was thrown away.
-  In remote mode (`surf remote status` says online) the handoff goes to the person's phone as a push
-  instead of a window, and prints `done: handed back by ...` when they press Hand back. Write the
-  message as what they will see on the lock screen: "GitHub wants you to sign in".
 
 ## Several agents at once
 
@@ -118,7 +117,7 @@ the user's OK and Extensions sync off for that profile, or the switch-off reache
     surf eval <js>   surf console   surf network   surf cookies
     surf fedcm [n|dismiss]   answer a "fedcm:" sign-in account chooser (Google One Tap)
     surf back | forward | reload | url | tabs | tab <n> | tab new [url] | tab close [n]
-    surf show | hide | handoff [msg] | status | done [--keep]      surf profile [list|new|use]
+    surf show | hide | handoff start [msg] | handoff wait | status | done [--keep]   surf profile [list|new|use]
     surf fast [off|lite|text]                                       surf act "cmd ;; cmd"   (steps, then one snapshot)
     surf batch "cmd ;; cmd"   (every reply)
 

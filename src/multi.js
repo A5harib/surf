@@ -273,8 +273,10 @@ export class Agents {
   schedule(id, cmds, fn) {
     this.#restoreTabs();
 
-    // Read-only introspection and kill-agent must answer immediately even while another command is running/hung.
-    if (cmds.length === 1 && (cmds[0].cmd === 'status' || cmds[0].cmd === 'agents' || cmds[0].cmd === 'kill-agent')) {
+    // Read-only introspection, kill-agent, and live handoff url/cancel must answer immediately even while a command or handoff is running.
+    const handoffControl = cmds.length === 1 && cmds[0].cmd === 'handoff'
+      && cmds[0].args?.length === 1 && ['url', 'status', 'cancel', 'stop'].includes(cmds[0].args[0]);
+    if (cmds.length === 1 && (cmds[0].cmd === 'status' || cmds[0].cmd === 'agents' || cmds[0].cmd === 'kill-agent' || handoffControl)) {
       const existing = id ? this.agents.get(id) : null;
       const runCtx = this.#makeRunCtx(id, cmds[0].cmd);
       return Promise.resolve().then(() => fn(existing ? existing.view : this.s, runCtx));
@@ -304,7 +306,13 @@ export class Agents {
     // A live handoff (the default while headless) only shows one of this agent's own tabs to a person: nothing
     // restarts, so the other agents keep working and it never has to wait for a gap between their commands.
     // Only the old window handoff, which restarts Chrome, is global.
-    const liveHandoff = (c) => c.cmd === 'handoff' && !c.flags?.window && process.env.SURF_HANDOFF !== 'window' && !this.s.headed;
+    const liveHandoff = (c) => c.cmd === 'handoff' && (
+      c.args?.[0] === 'start'
+      || (c.args?.length === 1 && ['wait', 'url', 'status', 'cancel', 'stop'].includes(c.args[0]))
+      || !!c.flags?.['no-wait']
+      || (!!c.flags?.['url-only'] && !c.flags?.window)
+      || (!c.flags?.window && process.env.SURF_HANDOFF !== 'window' && !this.s.headed)
+    );
     const glob = cmds.find((c) => (GLOBAL.has(c.cmd) && !liveHandoff(c)) || String(c.cmd).startsWith('_'));
     const job = lane.tail.then(async () => {
       if ((lane.gen || 0) !== myGen) return { refused: `refused: agent "${id || 'default'}" was killed` };

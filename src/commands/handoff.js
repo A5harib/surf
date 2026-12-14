@@ -65,6 +65,7 @@ export const commands = {
   },
 
   async stop(s) {
+    await cancelAllHandoffs();
     return 'stopped';
   },
 };
@@ -239,10 +240,45 @@ async function swapMode(s, headed, st) {
   if (headed) keepStart(s, st.cookies); else keepStop();
 }
 
-// handoff [message] [--url glob] [--text str] [--gone target] [--timeout seconds] [--url-only] [--local] [--no-notify]
-// The live handoff: src/liveview.js shows the current tab, this loop watches for the end.
-// With no --url, --text or --gone, a CAPTCHA that was on the page when the handoff began ends it by being passed.
-async function handoffLive(s, o) {
+// Active live handoffs keyed by agent id ('' for the default lane). Supports both blocking `surf handoff "msg"`
+// and two-step `surf handoff start "msg"` -> agent sends link -> `surf handoff wait`.
+const ACTIVE_HANDOFFS = new Map();
+const FINISHED_HANDOFFS = new Map(); // agentKey -> { out, at } so `wait` still gets the result if user finished fast
+
+function syncHandoffState(root) {
+  if (!root) return;
+  if (ACTIVE_HANDOFFS.size > 0) {
+    let since = Infinity;
+    for (const j of ACTIVE_HANDOFFS.values()) since = Math.min(since, j.since);
+    root.handoff = { since };
+  } else {
+    root.handoff = null;
+  }
+}
+
+async function cancelHandoffJob(key) {
+  const job = ACTIVE_HANDOFFS.get(key);
+  if (!job) return false;
+  job.cancelled = true;
+  await race(job.done, 3000);
+  FINISHED_HANDOFFS.delete(key);
+  return true;
+}
+
+async function cancelAllHandoffs() {
+  await Promise.all([...ACTIVE_HANDOFFS.keys()].map((k) => cancelHandoffJob(k)));
+}
+
+// Start a live handoff and return its handle immediately (before the watch loop finishes).
+// Local liveview ALWAYS starts so the user always has a fast, clickable localhost link in their desktop browser.
+// When a paired remote connector is running (unless --local or --url-only), a remote takeover starts in parallel,
+// so finishing from either the local browser or the phone ends the handoff cleanly.
+async function startLiveHandoff(s, o) {
+  const key = s.agent || '';
+  const root = s.root || s;
+  if (ACTIVE_HANDOFFS.has(key)) await cancelHandoffJob(key);
+  FINISHED_HANDOFFS.delete(key);
+
   const page = await s.page();
   const explicit = !!(o.urlOk || o.textLow || o.goneSel);
   let kind = null;
@@ -251,61 +287,170 @@ async function handoffLive(s, o) {
     kind = b?.kind === 'captcha' && ['recaptcha', 'hcaptcha', 'turnstile'].includes(b.detail) ? b.detail : b?.kind === 'bot' && b.detail === 'cloudflare' ? 'turnstile' : null;
   }
   const auto = explicit || !!kind;
-  const note = auto ? ' This window closes by itself when you are done.' : ' Press Done when you are finished.';
-  // Remote mode on (a paired connector is running): a takeover the person finishes from the surf site on their
-  // phone, with a push notification. --local keeps the old viewer on this computer.
-  const remote = !o.local && !o.urlOnly && connectorFor(HOME);
-  const viewer = liveview.viewerMode({ urlOnly: o.urlOnly });
-  const view = remote
-    ? await remoteView.startTakeover({ page, msg: o.msg, agent: s.agent || null })
-    : await liveview.start({ ctx: s.context, pages: () => s.pages(), first: page, msg: o.msg + '.' + note, home: HOME, auto, viewer, agent: s.agent || null, notify: !o.noNotify });
-  const deadline = Date.now() + o.limit * 1000;
-  let reason = null, seenGone = false, nTabs = s.pages().length, passes = 0;
-  try {
-    for (;;) {
-      if (!s.alive() || !s.context) { reason = 'browser closed'; break; }
-      const pages = s.pages();
-      if (pages.length !== nTabs) { // a popup (OAuth, a new tab): show it, and come back when it closes
-        const nTabs0 = nTabs;
-        nTabs = pages.length;
-        const want = pages.length > nTabs0 || !pages.includes(view.state.page) ? pages.at(-1) : null;
-        if (want && want !== view.state.page) await view.show(want).catch(() => {});
-        else await view.tabs().catch(() => {});
-      }
-      const hitUrl = o.urlOk && pages.find((p) => o.urlOk(p.url()));
-      if (hitUrl) { reason = `done: url matched -> ${hitUrl.url()}`; break; }
-      if (o.textLow && (await Promise.all(pages.map((p) => race(isoEval(p, `!!document.body && document.body.innerText.toLowerCase().includes(${JSON.stringify(o.textLow)})`), 800)))).some(Boolean)) { reason = `done: text appeared "${o.wantText}"`; break; }
-      if (o.goneSel) {
-        const here = (await Promise.all(pages.map((p) => race(p.locator(o.goneSel).first().isVisible(), 800)))).some(Boolean);
-        if (here) seenGone = true;
-        else if (seenGone) { reason = `done: ${o.wantGone} disappeared`; break; }
-      }
-      if (kind && !page.isClosed()) {
-        // Passed: the widget holds its answer, or the wall is gone (a Cloudflare page moves on). Two looks, so a reload in between does not count.
-        const ok = await captcha.passed(page, kind) || (await race(isoEval(page, `(${BLOCKERS})()`), 800)) === null;
-        passes = ok ? passes + 1 : 0;
-        if (passes >= 2) { reason = `done: the ${kind} check was passed`; break; }
-      }
-      await view.front?.();
-      if (view.done) { reason = view.doneReason || 'done: the person pressed Done'; break; }
-      if (view.closed) { reason = 'done: window closed'; break; }
-      if (Date.now() >= deadline) { reason = `timeout after ${Math.round(o.limit)}s`; break; }
-      await sleep(250);
-    }
-  } finally {
-    await view.close(/^done/.test(reason || '') ? 'Thanks, surf has it from here.' : 'This step has ended.', reason || 'error').catch(() => {});
+  const note = auto ? ' This tab closes by itself when you are done.' : ' Press Done when you are finished.';
+
+  const remoteRun = !o.local && !o.urlOnly && connectorFor(HOME);
+  const wantWindow = o.async ? !!o.open : (!o.urlOnly && !process.env.SURF_VIEWER);
+  const viewer = liveview.viewerMode({ window: wantWindow, urlOnly: o.urlOnly || (o.async && !o.open) });
+  const localView = await liveview.start({
+    ctx: s.context,
+    pages: () => s.pages(),
+    first: page,
+    msg: o.msg + '.' + note,
+    home: HOME,
+    auto,
+    viewer,
+    agent: s.agent || null,
+    notify: !o.noNotify && !o.async,
+  });
+  let remoteViewObj = null, remoteUrl = null;
+  if (remoteRun) {
+    try {
+      remoteViewObj = await remoteView.startTakeover({ page, msg: o.msg, agent: s.agent || null });
+      if (o.async) remoteUrl = await remoteViewObj.waitUrl(3500);
+    } catch {}
   }
-  LAST_HINT.set(page, '');
-  const cur = s.current && !s.current.isClosed() ? s.current : s.pages().at(-1);
-  return [
-    reason,
-    `same tab, nothing was reloaded: tab ${tabNo(s, cur)} of ${s.pages().length} -> ${cur.url()}`,
-    view.mode === 'remote' ? `takeover: ${view.id} on the surf site (closed)` : `liveview: ${view.url} (${view.mode}, closed)`,
-    view.blocked ? `${liveview.BLOCKED_MSG} (${view.blocked} request${view.blocked > 1 ? 's' : ''} refused)` : null,
-  ].filter(Boolean).join('\n');
+
+  const job = {
+    key,
+    root,
+    msg: o.msg,
+    since: Date.now(),
+    deadline: Date.now() + o.limit * 1000,
+    limit: o.limit,
+    get url() { return remoteViewObj?.siteUrl || remoteUrl || localView.url; },
+    localUrl: localView.url,
+    mode: remoteUrl ? 'remote' : localView.mode,
+    remoteSite: remoteRun?.site || null,
+    remoteId: remoteViewObj?.id || null,
+    cancelled: false,
+    done: null,
+  };
+  ACTIVE_HANDOFFS.set(key, job);
+  syncHandoffState(root);
+
+  job.done = (async () => {
+    let reason = null, seenGone = false, nTabs = s.pages().length, passes = 0;
+    try {
+      for (;;) {
+        if (job.cancelled) { reason = 'cancelled'; break; }
+        if (!s.alive() || !s.context) { reason = 'browser closed'; break; }
+        const pages = s.pages();
+        if (pages.length !== nTabs) { // a popup (OAuth, a new tab): show it, and come back when it closes
+          const nTabs0 = nTabs;
+          nTabs = pages.length;
+          const want = pages.length > nTabs0 || !pages.includes(localView.state.page) ? pages.at(-1) : null;
+          if (want && want !== localView.state.page) {
+            await localView.show(want).catch(() => {});
+            await remoteViewObj?.show(want).catch(() => {});
+          } else {
+            await localView.tabs().catch(() => {});
+            await remoteViewObj?.tabs().catch(() => {});
+          }
+        }
+        const hitUrl = o.urlOk && pages.find((p) => o.urlOk(p.url()));
+        if (hitUrl) { reason = `done: url matched -> ${hitUrl.url()}`; break; }
+        if (o.textLow && (await Promise.all(pages.map((p) => race(isoEval(p, `!!document.body && document.body.innerText.toLowerCase().includes(${JSON.stringify(o.textLow)})`), 800)))).some(Boolean)) { reason = `done: text appeared "${o.wantText}"`; break; }
+        if (o.goneSel) {
+          const here = (await Promise.all(pages.map((p) => race(p.locator(o.goneSel).first().isVisible(), 800)))).some(Boolean);
+          if (here) seenGone = true;
+          else if (seenGone) { reason = `done: ${o.wantGone} disappeared`; break; }
+        }
+        if (kind && !page.isClosed()) {
+          // Passed: the widget holds its answer, or the wall is gone (a Cloudflare page moves on). Two looks, so a reload in between does not count.
+          const ok = await captcha.passed(page, kind) || (await race(isoEval(page, `(${BLOCKERS})()`), 800)) === null;
+          passes = ok ? passes + 1 : 0;
+          if (passes >= 2) { reason = `done: the ${kind} check was passed`; break; }
+        }
+        await localView.front?.();
+        await remoteViewObj?.front?.();
+        if (remoteViewObj?.done) { reason = remoteViewObj.doneReason || 'done: handed back'; break; }
+        if (localView.done) { reason = 'done: the person pressed Done'; break; }
+        if (localView.closed) { reason = 'done: window closed'; break; }
+        if (Date.now() >= job.deadline) { reason = `timeout after ${Math.round(job.limit)}s`; break; }
+        await sleep(250);
+      }
+    } finally {
+      const bye = /^done/.test(reason || '') ? 'Thanks, surf has it from here.' : 'This step has ended.';
+      await Promise.all([
+        localView.close(bye, reason || 'error').catch(() => {}),
+        remoteViewObj?.close(bye, reason || 'error').catch(() => {}),
+      ]);
+      if (ACTIVE_HANDOFFS.get(key) === job) ACTIVE_HANDOFFS.delete(key);
+      syncHandoffState(root);
+    }
+    LAST_HINT.set(page, '');
+    const cur = s.current && !s.current.isClosed() ? s.current : s.pages().at(-1);
+    const out = [
+      reason,
+      cur ? `same tab, nothing was reloaded: tab ${tabNo(s, cur)} of ${s.pages().length} -> ${cur.url()}` : null,
+      `liveview: ${localView.url} (${localView.mode}, closed)`,
+      remoteViewObj ? `takeover: ${remoteViewObj.id} on the surf site (closed)` : null,
+      localView.blocked ? `${liveview.BLOCKED_MSG} (${localView.blocked} request${localView.blocked > 1 ? 's' : ''} refused)` : null,
+    ].filter(Boolean).join('\n');
+    if (o.async && !job.cancelled) {
+      FINISHED_HANDOFFS.set(key, { out, at: Date.now() });
+      // Prune stale unread finished results so they never accumulate.
+      for (const [k, v] of FINISHED_HANDOFFS) if (Date.now() - v.at > 5 * 60_000) FINISHED_HANDOFFS.delete(k);
+    }
+    return out;
+  })();
+
+  return job;
+}
+
+// handoff [message] [--url glob] [--text str] [--gone target] [--timeout seconds] [--url-only] [--local] [--no-notify]
+// The live handoff: src/liveview.js shows the current tab, this loop watches for the end.
+// With no --url, --text or --gone, a CAPTCHA that was on the page when the handoff began ends it by being passed.
+async function handoffLive(s, o) {
+  const job = await startLiveHandoff(s, o);
+  if (o.async) {
+    return [
+      'handoff ready: give this link to the user, then run `surf handoff wait`',
+      `url: ${job.url}`,
+    ].join('\n');
+  }
+  return job.done;
 }
 
 async function handoffRun(s, args, f) {
+  const key = s.agent || '';
+  const sub = args[0];
+
+  // Subcommands: `surf handoff url|status`, `surf handoff cancel|stop`, `surf handoff wait`, `surf handoff start [msg]`
+  if ((sub === 'url' || sub === 'status') && args.length === 1) {
+    const job = ACTIVE_HANDOFFS.get(key) || (!key && ACTIVE_HANDOFFS.size === 1 ? [...ACTIVE_HANDOFFS.values()][0] : null);
+    if (!job) return 'no active handoff';
+    return [
+      `handoff active: ${job.msg}`,
+      `url: ${job.url}`,
+    ].join('\n');
+  }
+  if ((sub === 'cancel' || sub === 'stop') && args.length === 1) {
+    const ok = await cancelHandoffJob(key) || (!key && ACTIVE_HANDOFFS.size === 1 && await cancelHandoffJob([...ACTIVE_HANDOFFS.keys()][0]));
+    return ok ? 'handoff cancelled' : 'no active handoff';
+  }
+  if (sub === 'wait' && args.length === 1) {
+    const fin = FINISHED_HANDOFFS.get(key);
+    if (fin) { FINISHED_HANDOFFS.delete(key); return fin.out; }
+    const job = ACTIVE_HANDOFFS.get(key);
+    if (!job) throw new Error('no active handoff. Start one with: surf handoff start "what the user should do"');
+    const val = (v) => (typeof v === 'string' && v ? v : null);
+    if (val(f.timeout)) {
+      let lim = Number(f.timeout);
+      if (!(lim > 0)) throw new Error('--timeout is in seconds, for example --timeout 300');
+      if (lim >= 10000) lim /= 1000;
+      job.limit = lim;
+      job.deadline = Date.now() + lim * 1000;
+    }
+    const out = await job.done;
+    FINISHED_HANDOFFS.delete(key);
+    return out;
+  }
+
+  const isStart = sub === 'start';
+  const msgArgs = isStart ? args.slice(1) : args;
+
   const val = (v) => (typeof v === 'string' && v ? v : null);
   const wantUrl = val(f.url), wantText = val(f.text), wantGone = val(f.gone);
   let limit = val(f.timeout) ? Number(f.timeout) : 600;
@@ -314,7 +459,7 @@ async function handoffRun(s, args, f) {
   const urlOk = wantUrl ? globTest(wantUrl) : null;
   const textLow = wantText ? wantText.toLowerCase() : null;
   const doneBy = [wantUrl && `url ${wantUrl}`, wantText && `text "${wantText}"`, wantGone && `${wantGone} gone`].filter(Boolean);
-  const msg = (args.join(' ') || 'finish this step') + (doneBy.length ? '. This window hides by itself when you are done.' : '. Close this window when you are done.');
+  const msg = (msgArgs.join(' ') || 'finish this step') + (doneBy.length ? '. This window hides by itself when you are done.' : '. Close this window when you are done.');
 
   // A ref only lives in this page, so turn it into a selector that still works after the window is reopened.
   let goneSel = wantGone;
@@ -327,11 +472,22 @@ async function handoffRun(s, args, f) {
   // Headless: the person works in the same tab through a live view, nothing restarts or reloads.
   // --window (or SURF_HANDOFF=window) is the old way, a real Chrome window: needed for passkeys, the password
   // manager and file pickers, which a view of the tab cannot show.
-  // --url-only: always the live view, even with a visible window, and never an OS window of its own. The URL goes
-  // out on the SSE bus (handoff-ready) and in viewer.json for a chat UI to show. Only this agent's tab is shown,
-  // so other agents keep working.
+  // `handoff start` (or --no-wait): always the live view, returns the clickable link immediately so an agent
+  // can paste it in chat and then call `surf handoff wait`.
+  // --url-only: live view without opening a local Chrome window.
+  const asyncStart = isStart || !!f['no-wait'];
   const urlOnly = !!f['url-only'] && !f.window;
-  if (urlOnly || (!wasHeaded && !f.window && process.env.SURF_HANDOFF !== 'window')) return handoffLive(s, { msg: args.join(' ') || 'finish this step', urlOk, wantUrl, textLow, wantText, goneSel, wantGone, limit, urlOnly, local: !!f.local, noNotify: !!f['no-notify'] || f.notify === false });
+  if (asyncStart || urlOnly || (!wasHeaded && !f.window && process.env.SURF_HANDOFF !== 'window')) {
+    return handoffLive(s, {
+      msg: msgArgs.join(' ') || 'finish this step',
+      urlOk, wantUrl, textLow, wantText, goneSel, wantGone, limit,
+      urlOnly,
+      async: asyncStart,
+      open: !!f.open,
+      local: !!f.local,
+      noNotify: !!f['no-notify'] || f.notify === false,
+    });
+  }
   const google = s.pages().some((p) => p.url().startsWith('https://accounts.google.com/'));
   let st = await capture(s);
   if (!wasHeaded) await swapMode(s, true, st);
@@ -379,11 +535,16 @@ async function handoffRun(s, args, f) {
   return `${reason}\nwindow left open (it was open before), tab ${tabNo(s, s.current)} -> ${s.current.url()}`;
 }
 
-// While this runs, other clients queue behind it in the daemon (they wait, no error). s.handoff tells
-// anything that wants to know that a person is busy.
+// While a window handoff runs, s.handoff tells anything that wants to know that a person is busy.
+// Live handoffs manage s.handoff via ACTIVE_HANDOFFS so concurrent and two-step (`start` + `wait`) handoffs work cleanly.
 async function handoff(s, args, f) {
-  s.handoff = { since: Date.now() };
-  try { return await handoffRun(s, args, f); } finally { s.handoff = null; }
+  const root = s.root || s;
+  const sub = args[0];
+  const isLiveSub = (sub === 'start' || sub === 'wait' || sub === 'url' || sub === 'status' || sub === 'cancel' || sub === 'stop');
+  const isLive = isLiveSub || !!f['no-wait'] || (!!f['url-only'] && !f.window) || (!s.headed && !f.window && process.env.SURF_HANDOFF !== 'window');
+  if (isLive) return handoffRun(s, args, f);
+  root.handoff = { since: Date.now() };
+  try { return await handoffRun(s, args, f); } finally { syncHandoffState(root); }
 }
 
-export { restorable, FORM_CAPTURE, FORM_APPLY, globTest, CSS_PATH, keepStart, keepStop, restoreKept, capture, reopen, swapMode, handoff };
+export { restorable, FORM_CAPTURE, FORM_APPLY, globTest, CSS_PATH, keepStart, keepStop, restoreKept, capture, reopen, swapMode, handoff, cancelAllHandoffs };

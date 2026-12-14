@@ -13,6 +13,7 @@ const HOME = path.join(os.tmpdir(), `surf-remote-test-${process.pid}`);
 fs.mkdirSync(HOME, { recursive: true });
 process.env.SURF_HOME = HOME;
 process.env.SURF_NOTIFY = '0';
+process.env.SURF_VIEWER = 'none';
 process.env.SURF_IDLE_MINUTES = '0';
 
 const sign = await import('../../src/remote/sign.js');
@@ -246,6 +247,25 @@ await test('a handoff becomes a takeover: site told, Hand back ends it, the agen
   eq(seen.takeovers.find((x) => x.op === 'end').by, 'owner@example.com');
   await until(() => t.msgs.find((m) => m.t === 'ended'), 3000, 'ended message');
   t.ws.close();
+});
+
+await test('handoff start returns the direct surf-remote takeover link, and local /done or remote handback ends both', async () => {
+  const [st] = await client.send(client.readState(paths), [{ cmd: 'handoff', args: ['start', 'Dual mode check'], flags: { timeout: '60' } }], 'agenty');
+  ok(st.ok, st.error);
+  const start = await until(() => seen.takeovers.find((t) => t.op === 'start' && t.msg === 'Dual mode check'), 10000, 'parallel takeover start');
+  eq(start.agent, 'agenty');
+  const wantRemoteUrl = `${SITE}/live.html?device=${DEVICE}&profile=default&takeover=site-${start.id}`;
+  ok(st.out.includes(`url: ${wantRemoteUrl}`), `expected direct remote takeover url ${wantRemoteUrl} in:\n${st.out}`);
+  const [u] = await client.send(client.readState(paths), [{ cmd: 'handoff', args: ['url'], flags: {} }], 'agenty');
+  ok(u.ok && u.out.includes(`url: ${wantRemoteUrl}`), `handoff url mismatch:\n${u.out}`);
+  const waiting = client.send(client.readState(paths), [{ cmd: 'handoff', args: ['wait'], flags: { timeout: '60' } }], 'agenty');
+  const v = JSON.parse(fs.readFileSync(path.join(HOME, 'viewer.json'), 'utf8'));
+  const doneRes = await fetch(v.url.replace('/?t=', '/done?t='), { method: 'POST', body: '{}' });
+  eq(doneRes.status, 204, 'local /done status:');
+  const [r] = await waiting;
+  ok(r.ok, r.error);
+  ok(r.out.includes('done: the person pressed Done'), r.out);
+  await until(() => seen.takeovers.find((x) => x.op === 'end' && x.id === start.id), 5000, 'remote takeover ended when local finished');
 });
 
 await test('a socket that stops refreshing its token is closed', async () => {

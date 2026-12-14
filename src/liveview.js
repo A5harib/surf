@@ -109,7 +109,7 @@ es.onmessage = (e) => {
   const d = JSON.parse(e.data);
   if (d.f) { v.src = 'data:image/jpeg;base64,' + d.f; if (d.w) size = { w: d.w, h: d.h }; }
   if (d.tabs) { const el = document.getElementById('tabs'); el.textContent = ''; if (d.tabs.length > 1) d.tabs.forEach((t, i) => { const b = document.createElement('button'); b.textContent = t || 'tab ' + (i + 1); b.className = i === d.cur ? 'on' : ''; b.onclick = () => post('/tab', { n: i }); el.append(b); }); }
-  if (d.end) { over = true; es.close(); document.getElementById('wrap').innerHTML = '<div id="end">' + d.end + '<br>You can close this window.</div>'; setTimeout(() => window.close(), 1200); }
+  if (d.end) { over = true; es.close(); const end = document.createElement('div'); end.id = 'end'; end.textContent = d.end; const br = document.createElement('br'); const note = document.createTextNode('You can close this tab.'); end.append(br, note); const w = document.getElementById('wrap'); w.textContent = ''; w.append(end); setTimeout(() => window.close(), 1200); }
 };
 const mods = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
 const at = (e) => { const r = v.getBoundingClientRect(); return { x: (e.clientX - r.left) * size.w / r.width, y: (e.clientY - r.top) * size.h / r.height }; };
@@ -139,34 +139,55 @@ v.focus();
 export async function start({ ctx, pages, first, msg, home, auto = false, viewer, agent = null, notify: wantNotify = true }) {
   const mode = ['window', 'url', 'none'].includes(viewer) ? viewer : viewerMode();
   const token = crypto.randomBytes(16).toString('hex');
-  const st = { done: false, closed: false, seen: false, clients: new Set(), last: null, page: null, cdp: null, lastGone: 0, inputs: 0, blocked: 0, ended: false };
+  const st = { done: false, closed: false, seen: false, clients: new Set(), last: null, page: null, cdp: null, streaming: false, lastGone: 0, inputs: 0, blocked: 0, ended: false };
   const send = (obj) => { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const r of st.clients) { try { r.write(line); } catch {} } };
   const tabsMsg = async () => { const ps = pages(); return { tabs: await Promise.all(ps.map((p) => p.title().catch(() => ''))), cur: Math.max(0, ps.indexOf(st.page)) }; };
 
   // Stop the screencast and wait for Chrome to say so before letting the session go.
+  async function stopStream(c = st.cdp) {
+    if (!c || !st.streaming) return;
+    st.streaming = false;
+    await Promise.race([c.send('Page.stopScreencast').catch(() => {}), sleep(1500)]);
+  }
+
+  async function startStream(page = st.page, c = st.cdp) {
+    if (!page || !c || st.cdp !== c || st.streaming || st.ended || !st.clients.size) return;
+    st.streaming = true;
+    // Headless Chrome paints only the front tab once anything is screencast. Another agent's tab may be in front,
+    // and then this one would send a single still and freeze.
+    await c.send('Page.bringToFront').catch(() => {});
+    const vp = await page.evaluate(() => [innerWidth, innerHeight]).catch(() => [1280, 800]);
+    if (st.cdp !== c || st.ended || !st.clients.size) { st.streaming = false; return; }
+    let got = false;
+    const frame = (data) => { got = true; st.last = { f: data, w: vp[0], h: vp[1] }; send(st.last); };
+    c._onFrame = frame;
+    await c.send('Page.startScreencast', { format: 'jpeg', quality: 80, everyNthFrame: 1 }).catch(() => {});
+    // The screencast only speaks when the page paints. Start from a still so the window is never empty.
+    const shot = await capture(c, { format: 'jpeg', quality: 80 }).catch(() => null);
+    if (shot && st.cdp === c && !got) frame(shot.data);
+  }
+
   async function drop() {
     const c = st.cdp;
     if (!c) return;
     st.cdp = null;
-    await Promise.race([c.send('Page.stopScreencast').catch(() => {}), sleep(1500)]);
+    c._onFrame = null;
+    await stopStream(c);
     await c.detach().catch(() => {});
   }
 
   async function show(page) {
     await drop();
     st.page = page;
+    st.last = null;
     const c = st.cdp = await ctx.newCDPSession(page);
-    // Headless Chrome paints only the front tab once anything is screencast. Another agent's tab may be in front,
-    // and then this one would send a single still and freeze.
-    await c.send('Page.bringToFront').catch(() => {});
-    const vp = await page.evaluate(() => [innerWidth, innerHeight]).catch(() => [1280, 800]);
-    let got = false;
-    const frame = (data) => { got = true; st.last = { f: data, w: vp[0], h: vp[1] }; send(st.last); };
-    c.on('Page.screencastFrame', (e) => { c.send('Page.screencastFrameAck', { sessionId: e.sessionId }).catch(() => {}); if (st.cdp === c) frame(e.data); });
-    await c.send('Page.startScreencast', { format: 'jpeg', quality: 80, everyNthFrame: 1 }).catch(() => {});
-    // The screencast only speaks when the page paints. Start from a still so the window is never empty.
-    const shot = await capture(c, { format: 'jpeg', quality: 80 }).catch(() => null);
-    if (shot && st.cdp === c && !got) frame(shot.data);
+    c.on('Page.screencastFrame', (e) => {
+      c.send('Page.screencastFrameAck', { sessionId: e.sessionId }).catch(() => {});
+      if (st.cdp === c && c._onFrame) c._onFrame(e.data);
+    });
+    // Only run CDP screencast once a local browser actually opens the viewer, so a parallel remote viewer
+    // or an unopened link pays zero screencast overhead and never fights over frames.
+    if (st.clients.size) await startStream(page, c);
     send(await tabsMsg());
   }
 
@@ -194,8 +215,15 @@ export async function start({ ctx, pages, first, msg, home, auto = false, viewer
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
       st.clients.add(res); st.seen = true; st.lastGone = 0;
       if (st.last) res.write(`data: ${JSON.stringify(st.last)}\n\n`);
+      if (!st.streaming) startStream().catch(() => {});
       tabsMsg().then((t) => res.write(`data: ${JSON.stringify(t)}\n\n`)).catch(() => {});
-      req.on('close', () => { st.clients.delete(res); if (!st.clients.size) st.lastGone = Date.now(); });
+      req.on('close', () => {
+        st.clients.delete(res);
+        if (!st.clients.size) {
+          st.lastGone = Date.now();
+          stopStream().catch(() => {});
+        }
+      });
       return;
     }
     if (req.method !== 'POST') { res.writeHead(404); return res.end(); }
@@ -247,7 +275,7 @@ export async function start({ ctx, pages, first, msg, home, auto = false, viewer
     url, origin, mode, state: st, show,
     get blocked() { return st.blocked; },
     // Another agent opening a tab takes the front, and a back tab stops painting. Cheap, so the handoff loop calls it every turn.
-    front: () => st.cdp?.send('Page.bringToFront').catch(() => {}),
+    front: () => (st.clients.size ? st.cdp?.send('Page.bringToFront').catch(() => {}) : undefined),
     // The window was open and has been gone for a moment (a reload reconnects within that moment).
     // In url mode a dropped stream proves nothing: a chat preview reloads, a person closes the tab and opens the
     // link again. There only the page's own "closed" beacon, Done or the timeout end the step.

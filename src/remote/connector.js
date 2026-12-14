@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { files, readPairing, alive } from './config.js';
+import { files, readPairing, alive, takeoverUrl } from './config.js';
 import { apiKey, liveKey, unseal, requestSig } from './sign.js';
 import { startTunnel } from './tunnel.js';
 import { base as baseDir, profileHome, readState, ensureDaemon, send, NAME_RE } from '../client.js';
@@ -149,6 +149,27 @@ function daemonGet(st, p) {
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', reject);
     req.end();
+  });
+}
+
+function daemonPost(st, p, body) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(body || {});
+    const req = http.request({
+      host: '127.0.0.1',
+      port: st.port,
+      path: p,
+      method: 'POST',
+      headers: { 'x-surf-token': st.token, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) },
+      agent: false,
+      timeout: 4000,
+    }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode === 200));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end(data);
   });
 }
 
@@ -326,7 +347,14 @@ export async function run({
     if (reported.has(t.id)) return;
     reported.set(t.id, prof);
     site('device/takeover', { op: 'start', id: t.id, profile: prof, msg: t.msg, agent: t.agent || '', title: t.title || '', url: t.url || '' })
-      .then((r) => log(`takeover ${t.id} on ${prof} sent, ${r.pushed} push${r.pushed === 1 ? '' : 'es'}`))
+      .then((r) => {
+        log(`takeover ${t.id} on ${prof} sent, ${r.pushed} push${r.pushed === 1 ? '' : 'es'}`);
+        if (r?.id) {
+          const st = liveState(prof);
+          const url = takeoverUrl(pair.site, pair.deviceId, prof, r.id);
+          if (st) daemonPost(st, '/remote/takeover-ack', { id: t.id, siteId: r.id, url }).catch(() => {});
+        }
+      })
       .catch((err) => { reported.delete(t.id); log('takeover start not sent:', err.message); });
   }
 

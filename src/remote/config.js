@@ -71,3 +71,11 @@ export function siteOrigin(base) {
   const p = readPairing(base);
   try { return new URL(p?.site || DEFAULT_SITE).origin; } catch { return null; }
 }
+
+// Direct link to open a profile's live view (or an active takeover) on the surf site.
+export function takeoverUrl(site, deviceId, profile, siteId) {
+  const base = String(site || DEFAULT_SITE).replace(/\/+$/, '');
+  const q = new URLSearchParams({ device: deviceId, profile: profile || 'default' });
+  if (siteId) q.set('takeover', siteId);
+  return `${base}/live.html?${q}`;
+}

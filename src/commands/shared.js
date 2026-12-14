@@ -565,13 +565,13 @@ const BLOCKERS = () => {
 };
 
 const HINT = {
-  captcha: (d) => `hint: CAPTCHA detected (${d}). Ask the user, then run: surf handoff "solve the captcha"`,
+  captcha: (d) => `hint: CAPTCHA detected (${d}). Run: surf handoff start "solve the captcha", send the returned link to the user, then run: surf handoff wait`,
   bot: (d) => d === 'checkbox checkpoint'
-    ? 'hint: checkpoint page ("check the box to continue"). Run "surf snap" and click the box or button once. If the same checkpoint comes back, the site thinks this is a bot: ask the user, then run: surf handoff "tick the box and continue"'
-    : `hint: bot check detected (${d}). It sometimes clears by itself, so try "surf wait 4000" once. If it stays, ask the user, then run: surf handoff "complete the check"`,
-  otp: () => 'hint: a verification code is requested. Ask the user for the code, or run: surf handoff "enter the code"',
-  login: () => 'hint: login page. If the user has an account here, run: surf handoff "sign in", or ask them for the login to use',
-  signup: () => 'hint: sign-up form. Use details the user gave you. If a CAPTCHA or email code comes up, run: surf handoff "finish the sign-up"',
+    ? 'hint: checkpoint page ("check the box to continue"). Run "surf snap" and click the box or button once. If the same checkpoint comes back, the site thinks this is a bot: run surf handoff start "tick the box and continue", send the link to the user, then run surf handoff wait'
+    : `hint: bot check detected (${d}). It sometimes clears by itself, so try "surf wait 4000" once. If it stays, run: surf handoff start "complete the check", send the link to the user, then run: surf handoff wait`,
+  otp: () => 'hint: a verification code is requested. Ask the user for the code, or run: surf handoff start "enter the code", send them the link, then run: surf handoff wait',
+  login: () => 'hint: login page. If the user has an account here, run: surf handoff start "sign in", send them the link, then run: surf handoff wait (or ask for the login)',
+  signup: () => 'hint: sign-up form. Use details the user gave you. If a CAPTCHA or email code comes up, run: surf handoff start "finish the sign-up", send them the link, then run: surf handoff wait',
 };
 const LAST_HINT = new WeakMap(); // page -> key of the blocker last reported, so a wall is announced once, not on every click
 
@@ -600,7 +600,7 @@ async function wallHint(page, pre, remind = false, agent = '') {
   const key = r?.key || '';
   if (key === (LAST_HINT.get(page) || '')) {
     if (!remind || !r || !captcha.kindOf(r)) return '';
-    return `hint: the ${r.detail} check is still on this page and not passed. Run: surf handoff "solve the captcha" (a person finishes it in a live view of this tab, nothing reloads), then press the final button yourself.`;
+    return `hint: the ${r.detail} check is still on this page and not passed. Run: surf handoff start "solve the captcha", send the returned link to the user, then run: surf handoff wait (nothing reloads), and press the final button yourself.`;
   }
   LAST_HINT.set(page, key);
   if (!r) return '';
@@ -610,7 +610,7 @@ async function wallHint(page, pre, remind = false, agent = '') {
   const cool = captcha.cooling(page, agent);
   if (cool) {
     const why = captcha.coolingWhy?.(page, agent);
-    return keep(page, `hint: ${r.detail} check on this page. ${why ? why : `surf's tick was refused on this site a few minutes ago`}, so it is not ticking again for ${cool} min. Run: surf handoff "solve the captcha" (a person finishes it in a live view of this tab, nothing reloads), or save this for later.`);
+    return keep(page, `hint: ${r.detail} check on this page. ${why ? why : `surf's tick was refused on this site a few minutes ago`}, so it is not ticking again for ${cool} min. Run: surf handoff start "solve the captcha", send the returned link to the user, then run: surf handoff wait (nothing reloads), or save this for later.`);
   }
   const c = await captcha.clear(page, kind, { agent }).catch((e) => ({ ok: false, tried: false, why: oneLine(e) }));
   if (c.ok) {
@@ -622,8 +622,8 @@ async function wallHint(page, pre, remind = false, agent = '') {
   }
   const hint = HINT[r.kind](r.detail);
   if (!c.tried) return hint;
-  const tail = /puzzle/.test(c.why) ? 'Ask the user, then run: surf handoff "solve the captcha"'
-    : 'The site is rate limiting this network or account, so do not retry in a loop: each failed try makes the block last longer. Slow down, work on something else for about 10 min, then open the page again. If it must be now, ask the user, then run: surf handoff "complete the check"';
+  const tail = /puzzle/.test(c.why) ? 'Run: surf handoff start "solve the captcha", send the returned link to the user, then run: surf handoff wait'
+    : 'The site is rate limiting this network or account, so do not retry in a loop: each failed try makes the block last longer. Slow down, work on something else for about 10 min, then open the page again. If it must be now, run: surf handoff start "complete the check", send the returned link to the user, then run: surf handoff wait';
   return keep(page, `hint: ${r.kind === 'bot' ? 'bot check' : 'CAPTCHA'} detected (${r.detail}). surf ticked the box but ${c.why}. ${tail}`);
 }
 // A check that navigates the page makes the command read the page again (survive), and the second look finds no

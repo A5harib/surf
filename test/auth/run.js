@@ -265,6 +265,28 @@ try {
     has(must(await S(['handoff', 'nobody home', '--timeout', '2'])), 'timeout after 2s');
     eq(await modeOf(), 'headless');
   });
+  await test('handoff start / url / wait / cancel: returns clickable link right away and finishes cleanly', async () => {
+    must(await S(['open', A('/volatile.html')]));
+    const started = must(await S(['handoff', 'start', 'press Verify', '--text', 'Verified OK', '--timeout', '60']));
+    const m = /url:\s+(http:\/\/127\.0\.0\.1:\d+\/\?t=[0-9a-f]+)/.exec(started);
+    if (!m) throw new Error(`missing url in handoff start output:\n${started}`);
+    const url = m[1];
+    // `handoff url` reports the active link non-blockingly
+    has(must(await S(['handoff', 'url'])), url);
+    // User clicks Verify via the local link BEFORE `handoff wait` is even called
+    const fr = await firstFrame({ url });
+    if (!fr.f.startsWith('/9j/')) throw new Error(`bad frame from start url: ${fr.f.slice(0, 10)}`);
+    await vclick({ url }, 200, 230);
+    // `handoff wait` returns the completed result
+    const out = must(await S(['handoff', 'wait', '--timeout', '30']));
+    has(out, 'done: text appeared "Verified OK"');
+    has(out, 'nothing was reloaded');
+    // Start + cancel cleans up immediately
+    const s2 = must(await S(['handoff', 'start', 'cancel me', '--timeout', '60']));
+    has(s2, 'url: http://127.0.0.1:');
+    has(must(await S(['handoff', 'cancel'])), 'handoff cancelled');
+    has(must(await S(['handoff', 'url'])), 'no active handoff');
+  });
   await test('screenshots answer for every agent after a live handoff (the screencast leaves a back tab unpainted)', async () => {
     // A second agent's tab is in front, so the first agent's tab is a back tab when its handoff ends.
     const other = (argv) => new Promise((res) => execFile(process.execPath, [CLI, ...argv, '--json'], { env: { ...ENV, SURF_AGENT: 'other' }, timeout: 60000 }, (e, so) => { try { res(JSON.parse(so)); } catch { res({ ok: false, error: String(e || so).slice(0, 200) }); } }));

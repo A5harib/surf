@@ -617,6 +617,20 @@ async function handleRequest(req, res) {
     return;
   }
 
+  if (pathname === '/remote/takeover-ack') {
+    if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
+    let b = '';
+    for await (const c of req) { b += c; if (b.length > 16384) { res.writeHead(413); res.end(); return; } }
+    let d = {};
+    try { d = JSON.parse(b || '{}'); } catch {}
+    const rv = await getRemoteView();
+    const ok = !!rv.ackTakeover?.(d.id, d.siteId, d.url);
+    const out = JSON.stringify({ ok });
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(out) });
+    res.end(out);
+    return;
+  }
+
   if (pathname === '/events') {
     if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
     handleEvents(req, res);
