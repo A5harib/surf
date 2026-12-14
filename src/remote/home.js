@@ -5,8 +5,10 @@
 // from there. node:sqlite needs Node 22.5 or later; on older Node the start page still works, with
 // suggestions only. Nothing here is logged: URLs stay out of daemon.log, like everything else in remote mode.
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { PROFILE } from '../paths.js';
 
 const DAY = 86400000;
@@ -55,40 +57,58 @@ async function openDb(file) {
   return new sqlite.DatabaseSync(file);
 }
 
-function copyDb(name, dir) {
+async function copyDb(name, dir) {
   const src = path.join(PROFILE, 'Default', name);
-  if (!fs.existsSync(src)) return null;
+  try { await fsp.access(src); } catch { return null; }
   const dst = path.join(dir, name);
-  fs.copyFileSync(src, dst);
-  try { fs.copyFileSync(src + '-journal', dst + '-journal'); } catch {}
+  await fsp.copyFile(src, dst);
+  await fsp.copyFile(src + '-journal', dst + '-journal').catch(() => {});
   return dst;
 }
 
-let cache = null; // { at, data }
+let cache = null; // { at, data, allIcons, hash }
 
-export async function homeData({ fresh = false } = {}) {
-  if (!fresh && cache && Date.now() - cache.at < CACHE_MS) return cache.data;
-  const data = { bookmarks: [], top: [], recent: [], suggest: [], icons: {} };
-  try { data.bookmarks = readBookmarks(); } catch {}
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'surf-home-'));
-  let hist = null, fav = null;
-  try {
-    const hf = copyDb('History', dir);
-    hist = hf ? await openDb(hf) : null;
-    if (hist) readHistory(hist, data);
-    const ff = copyDb('Favicons', dir);
-    fav = ff ? await openDb(ff) : null;
-  } catch {} // a half-written copy or a locked file: fall through with what we have
-  const have = new Set(data.top.map((t) => t.host));
-  data.suggest = SUGGEST.filter(([h]) => !have.has(h)).slice(0, 8).map(([h, url]) => ({ host: h, url, name: siteName(h) }));
-  if (fav) {
-    try { readIcons(fav, data); } catch {}
+export async function homeData({ fresh = false, icons = true, haveIcons = [], hash = '' } = {}) {
+  let entry = cache;
+  if (fresh || !entry || Date.now() - entry.at >= CACHE_MS) {
+    const data = { bookmarks: [], top: [], recent: [], suggest: [] };
+    const allIcons = {};
+    try { data.bookmarks = readBookmarks(); } catch {}
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'surf-home-'));
+    let hist = null, fav = null;
+    try {
+      const hf = await copyDb('History', dir);
+      hist = hf ? await openDb(hf) : null;
+      if (hist) readHistory(hist, data);
+      const ff = await copyDb('Favicons', dir);
+      fav = ff ? await openDb(ff) : null;
+    } catch {} // a half-written copy or a locked file: fall through with what we have
+    const have = new Set(data.top.map((t) => t.host));
+    data.suggest = SUGGEST.filter(([h]) => !have.has(h)).slice(0, 8).map(([h, url]) => ({ host: h, url, name: siteName(h) }));
+    if (fav) {
+      try { readIcons(fav, data, allIcons); } catch {}
+    }
+    try { hist?.close(); } catch {}
+    try { fav?.close(); } catch {}
+    fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    const digest = crypto.createHash('sha1').update(JSON.stringify(data)).digest('base64url').slice(0, 12);
+    entry = cache = { at: Date.now(), data, allIcons, hash: digest };
   }
-  try { hist?.close(); } catch {}
-  try { fav?.close(); } catch {}
-  fs.rm(dir, { recursive: true, force: true }, () => {});
-  cache = { at: Date.now(), data };
-  return data;
+  const haveSet = new Set(Array.isArray(haveIcons) ? haveIcons : []);
+  const outIcons = {};
+  if (icons) {
+    let budget = 60000; // cap base64 icon payload to keep slow links snappy
+    for (const [host, uri] of Object.entries(entry.allIcons)) {
+      if (haveSet.has(host)) continue;
+      if (uri.length > budget) continue;
+      budget -= uri.length;
+      outIcons[host] = uri;
+    }
+  }
+  if (hash && hash === entry.hash && !Object.keys(outIcons).length) {
+    return { unchanged: true, hash: entry.hash };
+  }
+  return { ...entry.data, icons: outIcons, hash: entry.hash };
 }
 
 // Chrome's bookmarks bar, in order. Chrome writes the Bookmarks file (plain JSON) only once the profile has a
@@ -161,21 +181,21 @@ function readHistory(db, data) {
     .map(([host, h]) => ({ host, url: h.origin + '/', title: h.root.slice(0, 120), name: siteName(host), last: h.last }));
 }
 
-function readIcons(db, data) {
+function readIcons(db, data, out) {
   const exact = db.prepare(`SELECT fb.image_data AS img FROM icon_mapping im JOIN favicon_bitmaps fb ON fb.icon_id = im.icon_id
     WHERE im.page_url = ? AND length(fb.image_data) > 0 ORDER BY abs(fb.width - 32) LIMIT 1`);
   const byHost = db.prepare(`SELECT fb.image_data AS img FROM icon_mapping im JOIN favicon_bitmaps fb ON fb.icon_id = im.icon_id
     WHERE (im.page_url LIKE ? OR im.page_url LIKE ?) AND length(fb.image_data) > 0 ORDER BY abs(fb.width - 32) LIMIT 1`);
-  const marks = data.bookmarks.flatMap((b) => (b.folder ? b.items : [b]));
-  const want = [...marks, ...data.top, ...data.recent, ...data.suggest];
-  let budget = 400000; // bytes of base64 for one start page
+  const marks = data.bookmarks.flatMap((b) => (b.folder ? b.items : [b])).slice(0, 24);
+  const want = [...marks, ...data.top, ...data.suggest];
+  let budget = 80000; // cap cached icon bytes; per-client response further caps at 60 KB
   for (const w of want) {
-    if (data.icons[w.host] || budget <= 0) continue;
+    if (out[w.host] || budget <= 0) continue;
     const r = exact.get(w.url) || byHost.get(`https://${w.host}/%`, `https://www.${w.host}/%`);
     if (!r?.img) continue;
     const b64 = Buffer.from(r.img).toString('base64');
-    if (b64.length > 12000) continue;
+    if (b64.length > 4096) continue;
     budget -= b64.length;
-    data.icons[w.host] = `data:image/png;base64,${b64}`;
+    out[w.host] = `data:image/png;base64,${b64}`;
   }
 }

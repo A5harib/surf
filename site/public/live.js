@@ -15,11 +15,34 @@ const openParam = takeoverParam ? null : P.get('url');
 let openWant = null;
 
 const stage = $('stage'), canvas = $('screen'), g = canvas.getContext('2d', { alpha: false });
-let ws = null, refreshTimer = null, retryTimer = null, connecting = false, lastAuthAt = 0, retry = 0, ended = false, remoteTakeover = null, hello = null, browser = 'up';
+let ws = null, refreshTimer = null, pingTimer = null, retryTimer = null, connecting = false, lastAuthAt = 0, lastRecvAt = 0, retry = 0, ended = false, remoteTakeover = null, hello = null, browser = 'up';
 let meta = { w: 0, h: 0 }, view = { s: 1, ox: 0, oy: 0 }, fit = 1, tabs = [], cur = null, deviceName = '';
 let phoneLayout = localStorage.getItem('surf.layout') ? localStorage.getItem('surf.layout') === '1' : matchMedia('(max-width: 700px)').matches;
+let qualityMode = ['auto', 'saver', 'sharp'].includes(localStorage.getItem('surf.quality')) ? localStorage.getItem('surf.quality') : 'auto';
+let currentTier = '', rttMs = 120, hasFrame = false, sentInitLayout = null, homeFetched = false;
+const webpOk = (() => { try { const c = document.createElement('canvas'); return c.toDataURL('image/webp').startsWith('data:image/webp'); } catch { return false; } })();
 
 const send = (o) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+
+function netHint() {
+  const nc = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (!nc) return '';
+  if (nc.saveData) return 'save';
+  return String(nc.effectiveType || '');
+}
+
+function wsHints() {
+  const r = stage.getBoundingClientRect();
+  const w = Math.max(280, Math.round(r.width || innerWidth || 390));
+  const h = Math.max(300, Math.round(r.height || (innerHeight - 100) || 700));
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  const p = { q: qualityMode, webp: webpOk ? '1' : '0' };
+  const n = netHint();
+  if (n) p.net = n;
+  if (phoneLayout) { p.m = '1'; p.w = String(w); p.h = String(h); p.dpr = String(dpr); sentInitLayout = { m: true, w, h }; }
+  else { p.m = '0'; sentInitLayout = { m: false, w: 0, h: 0 }; }
+  return p;
+}
 
 // ---- cover, status ----
 function cover(title, text = '', actions = []) {
@@ -36,11 +59,19 @@ function cover(title, text = '', actions = []) {
     box.append(el);
   }
 }
+function showReconn(text) {
+  const el = $('reconn');
+  if (!el) return;
+  el.hidden = !text;
+  if (text) $('reconntext').textContent = text;
+}
+const TIER_LABEL = { saver: 'saver', low: 'low', med: 'med', high: 'HD' };
 const chip = (text, on) => { $('chip').textContent = text; $('chip').className = 'chip' + (on ? ' on' : ''); };
+const liveChip = () => chip(currentTier && TIER_LABEL[currentTier] ? `live · ${TIER_LABEL[currentTier]}` : 'live', true);
 
 // ---- connection ----
 async function token(refresh) {
-  return api('live/token', refresh ? { deviceId, profile, refresh: true, remoteTakeover } : { deviceId, profile, takeover: takeoverParam || undefined });
+  return api('live/token', refresh ? { deviceId, profile, refresh: true, remoteTakeover } : { deviceId, profile, takeover: takeoverParam || undefined }, { timeoutMs: 12000 });
 }
 
 function scheduleReconnect(title, why) {
@@ -48,19 +79,54 @@ function scheduleReconnect(title, why) {
   clearTimeout(retryTimer);
   retry = Math.min(retry + 1, 6);
   const wait = Math.min(1000 * 2 ** (retry - 1), 15000);
-  cover(title, `${why} Trying again in ${Math.round(wait / 1000)} s.`, [{ label: 'Try now', primary: true, onclick: () => { clearTimeout(retryTimer); retryTimer = null; connect(); } }, { label: 'Dashboard', href: '/' }]);
+  const tryNow = () => { clearTimeout(retryTimer); retryTimer = null; connect(); };
+  if (hasFrame && browser === 'up') {
+    cover(null);
+    showReconn(`${why} Retrying in ${Math.round(wait / 1000)}s`);
+    if ($('reconnnow')) $('reconnnow').onclick = tryNow;
+  } else {
+    showReconn(null);
+    cover(title, `${why} Trying again in ${Math.round(wait / 1000)} s.`, [{ label: 'Try now', primary: true, onclick: tryNow }, { label: 'Dashboard', href: '/' }]);
+  }
   retryTimer = setTimeout(() => { retryTimer = null; connect(); }, wait);
+}
+
+let refreshFails = 0;
+function scheduleRefresh(ms) {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => refreshLiveToken(), ms);
 }
 
 async function refreshLiveToken() {
   if (!ws || ws.readyState !== 1) return;
   try {
     const n = await token(true);
+    if (!ws || ws.readyState !== 1) return;
     send({ t: 'auth', token: n.token });
     lastAuthAt = Date.now();
+    refreshFails = 0;
+    scheduleRefresh(40000);
   } catch (e) {
-    if (e.status === 401) location.replace('/v1/auth/google?next=' + encodeURIComponent(location.pathname + location.search));
+    if (e.status === 401) { location.replace('/v1/auth/google?next=' + encodeURIComponent(location.pathname + location.search)); return; }
+    refreshFails = Math.min(refreshFails + 1, 4);
+    // Retry quickly before the 90s live token expires instead of letting one slow request drop the socket.
+    scheduleRefresh(Math.min(12000, 3000 * refreshFails));
   }
+}
+window.__surfRefreshNow = () => refreshLiveToken();
+
+function startHeartbeat(sock) {
+  clearInterval(pingTimer);
+  lastRecvAt = Date.now();
+  pingTimer = setInterval(() => {
+    if (ws !== sock || sock.readyState !== 1) { clearInterval(pingTimer); return; }
+    if (Date.now() - lastRecvAt > 14000) {
+      // Zombie / half-open cellular socket: force close so reconnect kicks in immediately.
+      try { sock.close(4000, 'ping timeout'); } catch {}
+      return;
+    }
+    send({ t: 'ping', ts: Date.now() });
+  }, 6000);
 }
 
 async function connect() {
@@ -69,12 +135,14 @@ async function connect() {
   retryTimer = null;
   connecting = true;
   chip('connecting');
+  if (hasFrame && browser === 'up') showReconn('Connecting...');
   let t;
   try { t = await token(false); } catch (e) {
     connecting = false;
     if (e.status === 401) { location.replace('/v1/auth/google?next=' + encodeURIComponent(location.pathname + location.search)); return; }
     chip('offline');
     if (e.status === 404) {
+      showReconn(null);
       cover('Computer not paired', e.message, [{ label: 'Dashboard', href: '/', primary: true }]);
       return;
     }
@@ -85,28 +153,38 @@ async function connect() {
   remoteTakeover = t.takeover;
   deviceName = t.device;
   if (takeoverParam && !t.takeover) {
+    showReconn(null);
     cover('This takeover has ended', 'The agent is not waiting on it any more. You can still open the browser from the dashboard.', [{ label: 'Dashboard', href: '/', primary: true }]);
     return;
   }
-  ws = new WebSocket(wsUrl(t.url), ['surf.v1', 'tok.' + t.token]);
-  ws.binaryType = 'blob';
-  ws.onopen = () => {
+  const sock = ws = new WebSocket(wsUrl(t.url, wsHints()), ['surf.v1', 'tok.' + t.token]);
+  sock.binaryType = 'blob';
+  sock.onopen = () => {
+    if (ws !== sock) return;
     retry = 0;
+    refreshFails = 0;
     lastAuthAt = Date.now();
-    chip('live', true);
-    clearInterval(refreshTimer);
-    refreshTimer = setInterval(refreshLiveToken, 45000);
-    if (phoneLayout) sendLayout();
+    lastRecvAt = Date.now();
+    showReconn(null);
+    liveChip();
+    scheduleRefresh(40000);
+    startHeartbeat(sock);
     if (openWant) { send({ t: 'newtab', url: openWant }); openWant = null; }
-    send({ t: 'home' });
   };
-  ws.onmessage = (e) => (typeof e.data === 'string' ? onText(JSON.parse(e.data)) : onFrame(e.data));
-  ws.onclose = (e) => {
-    clearInterval(refreshTimer);
+  sock.onmessage = (e) => {
+    if (ws !== sock) return;
+    lastRecvAt = Date.now();
+    if (typeof e.data === 'string') onText(JSON.parse(e.data));
+    else onFrame(e.data);
+  };
+  sock.onclose = (e) => {
+    if (ws !== sock) return;
+    clearTimeout(refreshTimer);
+    clearInterval(pingTimer);
     ws = null;
     if (ended) return;
     chip('offline');
-    const why = e.code === 4401 ? 'Live token expired.' : e.code === 1001 ? 'The computer went offline.' : e.code === 1012 ? 'The browser on the computer went away.' : 'The connection dropped.';
+    const why = e.code === 4401 ? 'Live token expired.' : e.code === 4000 ? 'Connection stalled.' : e.code === 1001 ? 'The computer went offline.' : e.code === 1012 ? 'The browser on the computer went away.' : 'The connection dropped.';
     scheduleReconnect('Reconnecting', why);
   };
 }
@@ -114,6 +192,7 @@ async function connect() {
 function wake() {
   if (ended || !deviceId) return;
   if (ws && ws.readyState === 1) {
+    if (Date.now() - lastRecvAt > 12000) send({ t: 'ping', ts: Date.now() });
     if (Date.now() - lastAuthAt > 30000) refreshLiveToken();
     return;
   }
@@ -123,8 +202,22 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 addEventListener('online', wake);
 
 function onText(d) {
+  if (d.t === 'pong') {
+    if (typeof d.ts === 'number' && d.ts > 0) {
+      const sample = Math.max(1, Date.now() - d.ts);
+      rttMs = Math.round(rttMs * 0.6 + sample * 0.4);
+      send({ t: 'net', rtt: rttMs });
+    }
+    return;
+  }
+  if (d.t === 'quality') {
+    if (d.tier) currentTier = d.tier;
+    if (ws && ws.readyState === 1) liveChip();
+    return;
+  }
   if (d.t === 'hello') {
     hello = d;
+    if (d.tier) { currentTier = d.tier; liveChip(); }
     if (d.takeover) {
       $('banner').hidden = false;
       $('tmsg').textContent = d.takeover.msg;
@@ -135,7 +228,7 @@ function onText(d) {
     if (d.browser === 'up') { if (!meta.w) cover('Loading the page'); else cover(null); }
     else if (d.browser === 'starting') cover('Starting the browser');
     else if (d.browser === 'person') cover('A window is open on the computer', 'Someone opened the browser there with "surf show". Close that window on the computer to use the live view.');
-    else cover('This browser is stopped', `The ${profile} profile is not running on ${deviceName}.`, [{ label: 'Start it', primary: true, onclick: () => send({ t: 'start' }) }, { label: 'Dashboard', href: '/' }]);
+    else { showReconn(null); cover('This browser is stopped', `The ${profile} profile is not running on ${deviceName}.`, [{ label: 'Start it', primary: true, onclick: () => send({ t: 'start' }) }, { label: 'Dashboard', href: '/' }]); }
     updateHome();
   } else if (d.t === 'meta') {
     const first = !meta.w || meta.w !== d.w;
@@ -156,7 +249,12 @@ function onText(d) {
     if (!$('sheet').hidden) drawTabs();
     if (!$('home').hidden) drawOpenTabs();
   } else if (d.t === 'home') {
-    homeData = d;
+    homeFetched = true;
+    if (!d.unchanged) {
+      const mergedIcons = { ...(homeData?.icons || {}), ...(d.icons || {}) };
+      homeData = { ...d, icons: mergedIcons };
+      saveHomeCache();
+    }
     drawFav();
     if (!$('home').hidden) drawHome();
   } else if (d.t === 'handedback') {
@@ -168,6 +266,7 @@ function onText(d) {
 
 function finish(title, text) {
   ended = true;
+  showReconn(null);
   $('banner').hidden = true;
   cover(title, text, [{ label: 'Dashboard', href: '/', primary: true }, { label: 'Keep watching', onclick: () => { location.href = '/live.html?device=' + encodeURIComponent(deviceId) + '&profile=' + encodeURIComponent(profile); } }]);
   try { ws?.close(); } catch {}
@@ -177,14 +276,16 @@ let drawing = false, pending = null;
 async function onFrame(blob) {
   if (drawing) { pending = blob; return; }
   drawing = true;
+  const t0 = performance.now();
   try {
     const bmp = await createImageBitmap(blob);
     if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; }
     g.drawImage(bmp, 0, 0);
     bmp.close?.();
+    hasFrame = true;
     if (browser === 'up' && !$('cover').hidden && !ended) cover(null);
   } catch {}
-  send({ t: 'ack' });
+  send({ t: 'ack', decodeMs: Math.round(performance.now() - t0), rtt: rttMs });
   drawing = false;
   if (pending) { const b = pending; pending = null; onFrame(b); }
 }
@@ -226,7 +327,9 @@ function pan(dx, dy, at) {
     scrollAcc.dx -= restX / view.s;
     scrollAcc.dy -= restY / view.s;
     scrollAt = at;
-    if (!scrollTimer) scrollTimer = setTimeout(flushScroll, 33);
+    // Adapt wheel batching to network RTT so bad internet gets smooth jumps instead of 30 tiny repaints/sec.
+    const delay = Math.min(110, Math.max(33, Math.round(rttMs * 0.35)));
+    if (!scrollTimer) scrollTimer = setTimeout(flushScroll, delay);
   }
 }
 function flushScroll() {
@@ -362,12 +465,37 @@ $('handback').onclick = () => { $('handback').disabled = true; send({ t: 'handba
 
 function sendLayout() {
   const r = stage.getBoundingClientRect();
-  if (phoneLayout) send({ t: 'layout', mobile: true, w: Math.round(r.width), h: Math.round(r.height), dpr: Math.min(2, devicePixelRatio || 1) });
-  else send({ t: 'layout', mobile: false });
+  const w = Math.round(r.width), h = Math.round(r.height);
+  if (phoneLayout) {
+    if (sentInitLayout && sentInitLayout.m && sentInitLayout.w === w && sentInitLayout.h === h && meta.w === w) return;
+    sentInitLayout = { m: true, w, h };
+    send({ t: 'layout', mobile: true, w, h, dpr: Math.min(2, devicePixelRatio || 1) });
+  } else {
+    sentInitLayout = { m: false, w: 0, h: 0 };
+    send({ t: 'layout', mobile: false });
+  }
 }
 function layoutButton() { $('layout').classList.toggle('on', phoneLayout); }
 $('layout').onclick = () => { phoneLayout = !phoneLayout; localStorage.setItem('surf.layout', phoneLayout ? '1' : '0'); layoutButton(); sendLayout(); };
 layoutButton();
+
+const QUALITY_ORDER = ['auto', 'saver', 'sharp'];
+const QUALITY_LABEL = { auto: 'Auto', saver: 'Data saver', sharp: 'Sharp' };
+function qualityButton() {
+  const b = $('quality');
+  if (!b) return;
+  b.textContent = QUALITY_LABEL[qualityMode] || 'Auto';
+  b.classList.toggle('on', qualityMode !== 'auto');
+}
+if ($('quality')) {
+  $('quality').onclick = () => {
+    qualityMode = QUALITY_ORDER[(QUALITY_ORDER.indexOf(qualityMode) + 1) % QUALITY_ORDER.length];
+    localStorage.setItem('surf.quality', qualityMode);
+    qualityButton();
+    send({ t: 'quality', mode: qualityMode });
+  };
+  qualityButton();
+}
 let resizeT = null;
 new ResizeObserver(() => { clearTimeout(resizeT); resizeT = setTimeout(() => { measure(false); if (phoneLayout) sendLayout(); }, 250); }).observe(stage);
 
@@ -400,6 +528,26 @@ $('newtab').onclick = () => { send({ t: 'newtab' }); $('sheet').hidden = true; }
 // The bar under the address bar stays on every page: the profile's Chrome bookmarks bar, or its most visited
 // sites while it has no bookmarks. A link opens in the current tab; a folder opens a sheet of its links.
 let pageUrl = null, homeData = null, homeAll = false;
+const HOME_KEY = `surf.home.${deviceId}.${profile}`;
+function loadHomeCache() {
+  try {
+    const raw = localStorage.getItem(HOME_KEY);
+    if (!raw) return;
+    const j = JSON.parse(raw);
+    if (j && typeof j === 'object') { homeData = j; drawFav(); }
+  } catch {}
+}
+function saveHomeCache() {
+  try {
+    if (!homeData) return;
+    localStorage.setItem(HOME_KEY, JSON.stringify({ bookmarks: homeData.bookmarks || [], top: homeData.top || [], recent: (homeData.recent || []).slice(0, 30), suggest: homeData.suggest || [], icons: homeData.icons || {}, hash: homeData.hash || '' }));
+  } catch {}
+}
+function requestHome(fresh = false) {
+  if (!ws || ws.readyState !== 1) return;
+  send({ t: 'home', fresh, hash: fresh ? '' : (homeData?.hash || ''), haveIcons: Object.keys(homeData?.icons || {}).slice(0, 60) });
+}
+loadHomeCache();
 const isBlank = (u) => !u || u === 'about:blank' || /^chrome:\/\/(newtab|new-tab-page)|^chrome-search:/i.test(u);
 const go = (url) => { $('home').classList.add('busy'); send({ t: 'nav', url }); setTimeout(() => $('home').classList.remove('busy'), 4000); };
 
@@ -451,7 +599,7 @@ function updateHome() {
   if (!show) return;
   $('hq').value = '';
   drawHome();
-  send({ t: 'home' }); // fresh enough: the daemon caches it for a minute
+  requestHome(false); // only fetch start-page history/bookmarks when a blank tab is actually open
   if (matchMedia('(pointer: fine)').matches) $('hq').focus({ preventScroll: true });
 }
 
@@ -546,7 +694,7 @@ function drawMatches() {
 $('hq').addEventListener('input', drawMatches);
 $('hsearch').onsubmit = (e) => { e.preventDefault(); const v = $('hq').value.trim(); if (v) { $('hq').blur(); go(v); } };
 $('hmore').onclick = () => { homeAll = true; drawHome(); };
-setInterval(() => { if (ws && ws.readyState === 1 && document.visibilityState === 'visible') send({ t: 'home' }); }, 5 * 60000);
+setInterval(() => { if (ws && ws.readyState === 1 && document.visibilityState === 'visible' && !$('home').hidden) requestHome(false); }, 5 * 60000);
 
 function dropOpenParam() {
   const q = new URLSearchParams(location.search);

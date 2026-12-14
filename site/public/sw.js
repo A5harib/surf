@@ -1,6 +1,36 @@
-// Push notifications for takeovers, and opening the takeover when one is tapped.
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+// Push notifications for takeovers, opening them when tapped, and stale-while-revalidate caching of the
+// static app shell so cold opens on slow or spotty mobile networks paint immediately.
+const SHELL_CACHE = 'surf-shell-v1';
+const SHELL_ASSETS = ['/', '/index.html', '/live.html', '/app.css', '/common.js', '/openurl.js', '/live.js', '/app.js', '/icon.svg', '/manifest.webmanifest'];
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL_ASSETS).catch(() => {})).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil((async () => {
+    for (const k of await caches.keys()) if (k !== SHELL_CACHE) await caches.delete(k);
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const u = new URL(req.url);
+  if (u.origin !== self.location.origin || u.pathname.startsWith('/v1/')) return;
+  if (!SHELL_ASSETS.includes(u.pathname)) return;
+  // Stale-while-revalidate: serve cached shell immediately on bad mobile internet, refresh in background.
+  const cacheKey = u.pathname === '/live.html' ? '/live.html' : u.pathname;
+  e.respondWith((async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    const cached = await cache.match(cacheKey);
+    const net = fetch(req).then((res) => {
+      if (res && res.ok) cache.put(cacheKey, res.clone()).catch(() => {});
+      return res;
+    }).catch(() => null);
+    return cached || (await net) || new Response('Offline', { status: 503 });
+  })());
+});
 
 self.addEventListener('push', (e) => {
   let d = {};

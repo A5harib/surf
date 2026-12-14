@@ -1,8 +1,9 @@
 // Shared by the dashboard and the live view.
-async function api(path, body) {
+async function api(path, body, { timeoutMs = 15000 } = {}) {
+  const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
   const r = await fetch('/v1/' + path, body === undefined
-    ? { credentials: 'same-origin', cache: 'no-store' }
-    : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    ? { credentials: 'same-origin', cache: 'no-store', signal }
+    : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || 'HTTP ' + r.status), { status: r.status, body: j });
   return j;
@@ -18,7 +19,12 @@ const ago = (t) => {
   return new Date(t).toLocaleDateString();
 };
 const hostOf = (u) => { try { const x = new URL(u); return x.host + (x.pathname === '/' ? '' : x.pathname); } catch { return u || ''; } };
-const wsUrl = (tunnel) => tunnel.replace(/^http/, 'ws').replace(/\/$/, '') + '/ws';
+const wsUrl = (tunnel, params) => {
+  const base = tunnel.replace(/^http/, 'ws').replace(/\/$/, '') + '/ws';
+  if (!params) return base;
+  const qs = new URLSearchParams(params).toString();
+  return qs ? `${base}?${qs}` : base;
+};
 
 function toast(msg, ms = 3200) {
   const t = document.createElement('div');

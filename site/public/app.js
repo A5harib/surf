@@ -77,16 +77,29 @@ function renderLog(rows) {
   }).join('');
 }
 
+let loadInFlight = false, loadFails = 0, pollTimer = null;
+function schedulePoll(ms) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(() => { if (document.visibilityState === 'visible') load(); else schedulePoll(5000); }, ms);
+}
+
 async function load() {
+  if (loadInFlight) return;
+  loadInFlight = true;
   try {
-    const [d, t] = await Promise.all([api('devices'), api('takeovers')]);
+    const [d, t] = await Promise.all([api('devices', undefined, { timeoutMs: 12000 }), api('takeovers', undefined, { timeoutMs: 12000 })]);
+    loadFails = 0;
     if (pressing) return;
     renderNeeds(t.takeovers);
     renderDevices(d.devices);
     renderLog(t.takeovers);
   } catch (e) {
     if (e.status === 401) return showSignIn();
-    toast(e.message);
+    loadFails = Math.min(loadFails + 1, 5);
+    if (loadFails <= 1) toast(e.message);
+  } finally {
+    loadInFlight = false;
+    schedulePoll(loadFails ? Math.min(30000, 5000 * 2 ** (loadFails - 1)) : 5000);
   }
 }
 
@@ -120,7 +133,7 @@ async function testPush() {
 }
 
 function showSignIn() {
-  clearInterval(timer);
+  clearTimeout(pollTimer);
   $('app').hidden = true;
   $('signin').hidden = false;
   $('google').href = '/v1/auth/google?next=' + encodeURIComponent(location.pathname + location.search + location.hash);
@@ -173,9 +186,8 @@ async function boot() {
   if (location.hash === '#pair') { const pb = $('pairdetails'); if (pb) pb.open = true; $('pair').scrollIntoView(); $('code').focus(); }
   pushState().catch(() => {});
   await load();
-  timer = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 5000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') load(); });
-  addEventListener('online', () => load());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { loadFails = 0; load(); } });
+  addEventListener('online', () => { loadFails = 0; load(); });
 }
 
 boot();

@@ -194,10 +194,12 @@ export async function run({
     const { ok, token } = tokenFromProtocols(req.headers['sec-websocket-protocol']);
     const claims = ok && token ? gate.check(token, addr) : (gate.fail(addr), null);
     if (!claims) return refuse('401 Unauthorized', 'token');
-    wss.handleUpgrade(req, socket, head, (ws) => session(ws, claims, addr).catch((e) => { log('session error', e.message); try { ws.close(1011, 'error'); } catch {} }));
+    try { socket.setNoDelay(true); } catch {}
+    const hint = new URL(req.url || '/ws', 'http://x').searchParams;
+    wss.handleUpgrade(req, socket, head, (ws) => session(ws, claims, addr, hint).catch((e) => { log('session error', e.message); try { ws.close(1011, 'error'); } catch {} }));
   });
 
-  async function session(phone, claims, addr) {
+  async function session(phone, claims, addr, hint = new URLSearchParams()) {
     let exp = claims.exp;
     const who = claims.sub;
     log(`live ${claims.sc} for ${who.replace(/(.).*@/, '$1***@')} profile ${claims.prof}${claims.tk ? ` takeover ${claims.tk}` : ''} from ${addr}`);
@@ -214,6 +216,7 @@ export async function run({
         if (bin) return;
         let d; try { d = JSON.parse(String(data)); } catch { return; }
         if (d.t === 'auth') return refresh(d);
+        if (d.t === 'ping') { phone.send(JSON.stringify({ t: 'pong', ts: d.ts || 0 })); return; }
         try {
           const out = await control(d, claims.prof);
           phone.send(JSON.stringify({ t: 'done', of: d.t, out }));
@@ -227,12 +230,21 @@ export async function run({
     const st = liveState(claims.prof) || await ensureDaemon(pathsOf(claims.prof));
     const q = new URLSearchParams({ who, scope: 'view' });
     if (claims.tk) q.set('takeover', claims.tk);
+    // Forward safe, non-secret display/network hints so the daemon renders the right size and tier on frame 1.
+    for (const k of ['m', 'w', 'h', 'dpr', 'q', 'webp', 'net']) {
+      const v = hint.get(k);
+      if (v && v.length <= 24) q.set(k, v);
+    }
     const local = new WebSocket(`ws://127.0.0.1:${st.port}/remote?${q}`, { headers: { 'x-surf-token': st.token }, perMessageDeflate: false });
     const pending = [];
     local.on('open', () => { for (const m of pending.splice(0)) local.send(m); });
     local.on('message', (data, bin) => {
       if (phone.readyState !== 1) return;
-      if (bin && phone.bufferedAmount > 3e6) return; // the phone is far behind: skip this frame
+      if (bin && phone.bufferedAmount > 256 * 1024) {
+        // The phone socket is backed up: drop this frame and tell the daemon immediately so it frees inflight and adapts down.
+        if (local.readyState === 1) local.send('{"t":"dropped"}');
+        return;
+      }
       phone.send(data, { binary: bin });
     });
     local.on('close', () => { if (phone.readyState === 1) phone.close(1012, 'browser went away'); });
