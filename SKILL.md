@@ -41,7 +41,26 @@ Wait for the answer before acting.
 
 Never ask for a password and never type one the user did not give you for this task.
 
-- Not signed in: tell the user "Run `surf show`, sign in in the window that opens, then close it."
+- **Prefer live `surf handoff` over handing the user a link.** Whenever a task needs a human step in the
+  browser (password re-auth, 2FA/verification code, OAuth/permissions prompt, CAPTCHA/picture puzzle,
+  email link, or any manual confirmation on the page), proactively start a live `surf handoff` right away
+  instead of stopping and pasting a URL for the user to open. The user may be working in another thread
+  and miss a plain link in this thread, whereas `surf handoff` immediately pops the live interactive tab
+  in front of them (embedded inline in T3 Code across threads, and via `surf-remote` when online) so they
+  can complete it on the spot while you keep waiting to resume:
+  1. Run `surf handoff start "what the person should do"` (add `--url`, `--text`, or `--gone` whenever
+     there is a clear completion signal so it closes automatically; CAPTCHAs auto-close once passed).
+     It returns immediately with a clickable `url:` link (the direct `surf-remote` takeover link when
+     remote mode is online, or a local link if offline).
+  2. Include that clickable link as a fallback (for phone/browser) and run `surf handoff wait --timeout 600`
+     (give the shell call a long timeout or run it in the background) so you resume as soon as the user finishes.
+  It is the same headless tab: nothing restarts or reloads, so a half-filled form survives. Once it finishes,
+  press the final button yourself. Use `surf handoff url` to re-read the link or `surf handoff cancel` to abort.
+  `--window` restarts Chrome with a real window and reloads the tabs: only for passkeys or file pickers.
+  It runs while other agents are busy, and they keep working. `surf snap` and `surf wait` repeat the
+  hint while a CAPTCHA is still unpassed, so check there if an earlier reply was thrown away.
+- Not signed in on a strict site that blocks automated login (e.g., fresh Google sign-in refusing the live
+  handoff tab): tell the user "Run `surf show`, sign in in the window that opens, then close it."
   `show` is a plain Chrome with no automation, so Google and other strict sites accept it.
   Your commands are refused until the window is closed. Then carry on; the login persists.
 - "Verify you are human" and "I'm not a robot" boxes (Cloudflare Turnstile, reCAPTCHA, hCaptcha): surf
@@ -52,17 +71,6 @@ Never ask for a password and never type one the user did not give you for this t
 - Submitting many forms on one site (job applications, sign-ups, posts): leave 60 to 90 seconds between
   submits and confirm each one landed before the next. Ten submits in ten minutes is what gets an
   account a CAPTCHA on every page.
-- Picture puzzle, verification code, email link (surf prints a `hint:` line when it sees one):
-  1. Run `surf handoff start "what the person should do"` (with `--url`, `--text`, or `--gone` if needed;
-     for a CAPTCHA it ends automatically once passed). It returns immediately with a clickable `url:` link
-     (the direct `surf-remote` takeover link when remote mode is online, or a local link if offline).
-  2. Send that clickable link to the user in your message so they can click it in their browser (or phone) and finish fast.
-  3. Run `surf handoff wait --timeout 600` (give the shell call a long timeout or run it in the background).
-  It is the same headless tab: nothing restarts or reloads, so a half-filled form survives. Once it finishes,
-  press the final button yourself. Use `surf handoff url` to re-read the link or `surf handoff cancel` to abort.
-  `--window` restarts Chrome with a real window and reloads the tabs: only for passkeys or file pickers.
-  It runs while other agents are busy, and they keep working. `surf snap` and `surf wait` repeat the
-  hint while a CAPTCHA is still unpassed, so check there if an earlier reply was thrown away.
 
 ## Several agents at once
 
