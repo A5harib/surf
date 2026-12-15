@@ -9,8 +9,8 @@
 //   computer's live key, for this device, unexpired (90 s), never seen before, and on a WebSocket from the
 //   site's origin. An open socket must present a fresh token every minute or it is closed.
 // - Repeated bad tokens from one address lock that address out for 15 minutes.
-// - Every 20 s it tells the site what this computer is doing (profiles, tabs, agents, open takeovers), and it
-//   forwards each takeover from a daemon's event stream to the site, which logs it and sends the push.
+// - Every 20 s it polls local daemons and reports changes to the site (plus a 5 min keepalive while idle),
+//   and it forwards each takeover from a daemon's event stream to the site, which logs it and sends the push.
 //
 // Run by "surf remote start" (src/remote.js). Logs to remote.log, never a token, key or typed text.
 import http from 'node:http';
@@ -38,6 +38,7 @@ const log = (...a) => {
 };
 
 export const BEAT_MS = 20000;
+export const KEEPALIVE_MS = 5 * 60000;
 export const BACKOFF_BASE_MS = 2000;
 export const BACKOFF_CAP_MS = 60000;
 export const TOKEN_SKEW_S = 30;
@@ -46,6 +47,28 @@ const LOCK_FAILS = 8, LOCK_WINDOW = 10 * 60000, LOCK_MS = 15 * 60000;
 // Exponential backoff capped at `cap` ms (2s, 4s, 8s, 16s, 32s, 60s, 60s...).
 export function backoffMs(attempt, { base = BACKOFF_BASE_MS, cap = BACKOFF_CAP_MS } = {}) {
   return Math.min(cap, base * 2 ** Math.min(20, Math.max(0, attempt - 1)));
+}
+
+// Fingerprint of the parts of a heartbeat that represent real state (excluding ticking clocks).
+export function statusFingerprint(status) {
+  return JSON.stringify({
+    tunnel: status?.tunnel ?? null,
+    version: status?.version ?? '',
+    host: status?.host ?? '',
+    platform: status?.platform ?? '',
+    profiles: (status?.profiles || []).map((p) => ({
+      name: p.name,
+      running: !!p.running,
+      lastUsed: p.running ? 0 : (p.lastUsed || 0),
+      browser: p.browser || '',
+      tabs: p.tabs || [],
+      agents: (p.agents || []).map(({ runningMs, ...rest }) => rest),
+      handoff: !!p.handoff,
+      viewers: p.viewers || 0,
+      takeovers: p.takeovers || [],
+      activity: p.activity || [],
+    })),
+  });
 }
 
 // ---- auth -----------------------------------------------------------------------
@@ -180,6 +203,7 @@ export async function run({
   publicUrl = null,
   startTunnelFn = startTunnel,
   beatMs = BEAT_MS,
+  keepaliveMs = KEEPALIVE_MS,
   backoffBaseMs = BACKOFF_BASE_MS,
   backoffCapMs = BACKOFF_CAP_MS,
   onStop = null,
@@ -360,8 +384,14 @@ export async function run({
 
   // ---- heartbeat ----
   let beating = null;
-  async function beat() {
-    if (beating) return beating;
+  let lastSentFp = null;
+  let lastSentAt = 0;
+  async function beat({ force = false } = {}) {
+    if (stopping) return false;
+    if (beating) {
+      const sent = await beating;
+      if (!force || sent || stopping) return sent;
+    }
     beating = (async () => {
       const profiles = [];
       for (const name of listProfiles()) {
@@ -371,7 +401,15 @@ export async function run({
         if (sum) for (const t of sum.takeovers || []) reportStart(name, t); // one that began before we were listening
         profiles.push({ name, running: !!sum, lastUsed: sum ? Date.now() : lastUsedOf(name), ...(sum || { browser: 'stopped', tabs: [], agents: [], takeovers: [] }), activity: activity.get(name) || [] });
       }
-      await site('device/heartbeat', { status: { tunnel: tunnelUrl, version: VERSION, host: os.hostname(), platform: process.platform, profiles, at: Date.now() } });
+      if (stopping) return false;
+      const now = Date.now();
+      const status = { tunnel: tunnelUrl, version: VERSION, host: os.hostname(), platform: process.platform, profiles, at: now };
+      const fp = statusFingerprint(status);
+      if (!force && lastSentAt > 0 && fp === lastSentFp && now - lastSentAt < keepaliveMs) return false;
+      await site('device/heartbeat', { status });
+      lastSentFp = fp;
+      lastSentAt = now;
+      return true;
     })().finally(() => { beating = null; });
     return beating;
   }
@@ -474,7 +512,7 @@ export async function run({
     try { if (fs.readFileSync(F.lock, 'utf8') === String(process.pid)) fs.unlinkSync(F.lock); } catch {}
     onStop?.();
   }
-  return { port, get tunnel() { return tunnelUrl; }, stop, beat, gate };
+  return { port, get tunnel() { return tunnelUrl; }, stop, beat: (opts) => beat({ force: true, ...opts }), gate };
 }
 
 // ---- as a process ----------------------------------------------------------------

@@ -11,7 +11,7 @@ function check(secret: string) {
   if (!want || secret.length !== want.length || secret !== want) throw new Error("unauthorized");
 }
 
-const ONLINE_MS = 75_000;
+const ONLINE_MS = 12 * 60_000;
 const PAIR_TTL_MS = 10 * 60_000;
 
 // What a plan may do. The takeover flow is the part a paid tier could gate later.
@@ -153,8 +153,11 @@ export const heartbeat = mutation({
     // Takeovers this computer still has open on the site but no longer runs end here, so the dashboard
     // never keeps a stale "needs you" card after a restart.
     const open = new Set<string>(((status?.profiles ?? []) as any[]).flatMap((p) => (p.takeovers ?? []).map((t: any) => String(t.id))));
-    const rows = await ctx.db.query("takeovers").withIndex("by_remote", (q) => q.eq("deviceId", d._id)).collect();
-    for (const t of rows) if (t.status === "open" && !open.has(t.remoteId) && Date.now() - t.startedAt > 30_000) {
+    const rows = await ctx.db
+      .query("takeovers")
+      .withIndex("by_device_status", (q) => q.eq("deviceId", d._id).eq("status", "open"))
+      .collect();
+    for (const t of rows) if (!open.has(t.remoteId) && Date.now() - t.startedAt > 30_000) {
       await ctx.db.patch(t._id, { status: "ended", endedAt: Date.now(), endReason: "gone from the computer" });
     }
     return { ok: true };

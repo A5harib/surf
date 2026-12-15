@@ -314,6 +314,46 @@ await test('exponential backoff doubles and caps cleanly', () => {
   eq(connector.backoffMs(25, { base: 2000, cap: 60000 }), 60000);
 });
 
+await test('statusFingerprint ignores ticking clocks and detects real state changes', () => {
+  const base = {
+    tunnel: 'https://a.example', version: '0.1.0', host: 'pc', platform: 'win32', at: 1000,
+    profiles: [{ name: 'default', running: true, lastUsed: 1000, browser: 'up', tabs: [{ id: '1', title: 'A', url: 'https://a.test', agent: '' }], agents: [{ id: 'a1', running: true, cmd: 'open', runningMs: 100, tabs: 1, lastUsed: 900 }], handoff: false, viewers: 0, takeovers: [], activity: [] }],
+  };
+  const ticked = {
+    ...base, at: 21000,
+    profiles: [{ ...base.profiles[0], lastUsed: 21000, agents: [{ ...base.profiles[0].agents[0], runningMs: 20100 }] }],
+  };
+  eq(connector.statusFingerprint(base), connector.statusFingerprint(ticked), 'ticking clocks should not change fingerprint');
+  const tabChanged = {
+    ...base,
+    profiles: [{ ...base.profiles[0], tabs: [{ id: '1', title: 'B', url: 'https://b.test', agent: '' }] }],
+  };
+  ok(connector.statusFingerprint(base) !== connector.statusFingerprint(tabChanged), 'tab change changes fingerprint');
+});
+
+await test('heartbeat skips unchanged polls until keepaliveMs, and sends immediately on change', async () => {
+  const beatsBefore = seen.beats.length;
+  let tun = { kind: 'tailscale', url: 'https://idle-1.example.ts.net:8443', dead: false, close: async () => { tun.dead = true; } };
+  let n = 1;
+  const fakeTun = async () => {
+    tun = { kind: 'tailscale', url: `https://idle-${n++}.example.ts.net:8443`, dead: false, close: async () => { tun.dead = true; } };
+    return tun;
+  };
+  const cIdle = await connector.run({ tunnel: 'auto', startTunnelFn: fakeTun, beatMs: 120, keepaliveMs: 700, backoffBaseMs: 50, backoffCapMs: 150 });
+  try {
+    await until(() => seen.beats.slice(beatsBefore).length >= 1, 3000, 'initial heartbeat');
+    await sleep(350); // ~3 poll ticks, all unchanged and < keepaliveMs
+    eq(seen.beats.slice(beatsBefore).length, 1, 'unchanged polls do not send extra heartbeats');
+    await until(() => seen.beats.slice(beatsBefore).length >= 2, 3000, 'keepalive heartbeat after keepaliveMs');
+    const afterKeepalive = seen.beats.slice(beatsBefore).length;
+    tun.dead = true; // forces tunnel url change on next tick
+    await until(() => seen.beats.slice(beatsBefore).some((b) => b.status?.tunnel === 'https://idle-2.example.ts.net:8443'), 3000, 'change triggers immediate heartbeat');
+    ok(seen.beats.slice(beatsBefore).length > afterKeepalive, 'tunnel change sent a heartbeat');
+  } finally {
+    await cIdle.stop();
+  }
+});
+
 await test('connector survives tunnel outage at startup, tunnel drop, and site outage', async () => {
   let tunAttempts = 0;
   let activeTun = null;

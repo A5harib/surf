@@ -68,7 +68,8 @@ export default defineSchema({
     pushed: v.number(),
   })
     .index("by_account", ["accountId", "startedAt"])
-    .index("by_remote", ["deviceId", "remoteId"]),
+    .index("by_remote", ["deviceId", "remoteId"])
+    .index("by_device_status", ["deviceId", "status"]),
 
   // Audit log: sign-ins, pairings, live views, stops, takeovers.
   audit: defineTable({
