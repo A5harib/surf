@@ -35,13 +35,41 @@ function wsHints() {
   const r = stage.getBoundingClientRect();
   const w = Math.max(280, Math.round(r.width || innerWidth || 390));
   const h = Math.max(300, Math.round(r.height || (innerHeight - 100) || 700));
-  const dpr = Math.min(2, devicePixelRatio || 1);
+  const dpr = Math.min(2, Math.max(1, devicePixelRatio || 1));
   const p = { q: qualityMode, webp: webpOk ? '1' : '0' };
   const n = netHint();
   if (n) p.net = n;
-  if (phoneLayout) { p.m = '1'; p.w = String(w); p.h = String(h); p.dpr = String(dpr); sentInitLayout = { m: true, w, h }; }
-  else { p.m = '0'; sentInitLayout = { m: false, w: 0, h: 0 }; }
+  if (phoneLayout) {
+    p.m = '1'; p.w = String(w); p.h = String(h); p.dpr = String(dpr);
+    sentInitLayout = { m: true, w, h };
+  } else if (w >= 900) {
+    const dw = Math.min(1920, w), dh = Math.min(1200, Math.max(500, h));
+    p.m = '0'; p.w = String(dw); p.h = String(dh); p.dpr = String(dpr);
+    sentInitLayout = { m: false, w: dw, h: dh };
+  } else {
+    p.m = '0';
+    sentInitLayout = { m: false, w: 0, h: 0 };
+  }
   return p;
+}
+
+let loadTimer = null, loadDoneTimer = null;
+function setLoadBar(on) {
+  const el = $('loadbar');
+  if (!el) return;
+  clearTimeout(loadTimer);
+  clearTimeout(loadDoneTimer);
+  if (on) {
+    el.classList.remove('done');
+    el.classList.add('on');
+    loadTimer = setTimeout(() => setLoadBar(false), 16000);
+  } else if (el.classList.contains('on')) {
+    el.classList.remove('on');
+    el.classList.add('done');
+    loadDoneTimer = setTimeout(() => el.classList.remove('done'), 260);
+  } else {
+    el.classList.remove('done');
+  }
 }
 
 // ---- cover, status ----
@@ -169,6 +197,8 @@ async function connect() {
     liveChip();
     scheduleRefresh(40000);
     startHeartbeat(sock);
+    // Calibrate tunnel RTT right away instead of waiting 6s for the first heartbeat tick.
+    send({ t: 'ping', ts: Date.now() });
     if (openWant) { send({ t: 'newtab', url: openWant }); openWant = null; }
   };
   sock.onmessage = (e) => {
@@ -181,6 +211,7 @@ async function connect() {
     if (ws !== sock) return;
     clearTimeout(refreshTimer);
     clearInterval(pingTimer);
+    setLoadBar(false);
     ws = null;
     if (ended) return;
     chip('offline');
@@ -213,6 +244,14 @@ function onText(d) {
   if (d.t === 'quality') {
     if (d.tier) currentTier = d.tier;
     if (ws && ws.readyState === 1) liveChip();
+    return;
+  }
+  if (d.t === 'loading') {
+    setLoadBar(!!d.on);
+    return;
+  }
+  if (d.t === 'ack_in') {
+    onClickAck(d.id);
     return;
   }
   if (d.t === 'hello') {
@@ -266,6 +305,7 @@ function onText(d) {
 
 function finish(title, text) {
   ended = true;
+  setLoadBar(false);
   showReconn(null);
   $('banner').hidden = true;
   cover(title, text, [{ label: 'Dashboard', href: '/', primary: true }, { label: 'Keep watching', onclick: () => { location.href = '/live.html?device=' + encodeURIComponent(deviceId) + '&profile=' + encodeURIComponent(profile); } }]);
@@ -283,6 +323,7 @@ async function onFrame(blob) {
     g.drawImage(bmp, 0, 0);
     bmp.close?.();
     hasFrame = true;
+    if (pendingClick && (pendingClick.acked || performance.now() - pendingClick.at > 40)) doneClickMark(pendingClick.el);
     if (browser === 'up' && !$('cover').hidden && !ended) cover(null);
   } catch {}
   send({ t: 'ack', decodeMs: Math.round(performance.now() - t0), rtt: rttMs });
@@ -293,8 +334,11 @@ async function onFrame(blob) {
 // ---- view transform ----
 function measure(reset) {
   const r = stage.getBoundingClientRect();
-  if (!meta.w || !r.width) return;
-  fit = r.width / meta.w;
+  if (!meta.w || !r.width || !r.height) return;
+  const byW = r.width / meta.w;
+  const byH = meta.h ? r.height / meta.h : byW;
+  // On wide desktop screens, avoid upscaling past 1x or pushing the bottom of the page off-screen.
+  fit = !phoneLayout && r.width >= 900 ? Math.min(1, byW, byH) : byW;
   if (reset || view.s < fit) view = { s: fit, ox: 0, oy: 0 };
   clampView();
   apply();
@@ -340,31 +384,109 @@ function flushScroll() {
   scrollAcc = { dx: 0, dy: 0 };
 }
 
-function ripple(cx, cy) {
+const round1 = (n) => Math.round(n * 10) / 10;
+let clickSeq = 0, pendingClick = null;
+
+function createClickMark(cx, cy) {
   const r = stage.getBoundingClientRect(), el = document.createElement('div');
-  el.className = 'ripple';
+  el.className = 'click-mark down';
   el.style.left = cx - r.left + 'px';
   el.style.top = cy - r.top + 'px';
   stage.append(el);
-  setTimeout(() => el.remove(), 500);
+  return el;
+}
+
+function doneClickMark(el) {
+  if (!el) return;
+  if (pendingClick && pendingClick.el === el) {
+    clearTimeout(pendingClick.timer);
+    pendingClick = null;
+  }
+  el.classList.remove('down', 'wait');
+  el.classList.add('done');
+  setTimeout(() => el.remove(), 240);
+}
+
+function waitClickMark(el, id) {
+  if (pendingClick) doneClickMark(pendingClick.el);
+  el.classList.remove('down', 'done');
+  el.classList.add('wait');
+  pendingClick = { id, el, acked: false, at: performance.now(), timer: setTimeout(() => doneClickMark(el), 1800) };
+}
+
+function onClickAck(id) {
+  if (!pendingClick || pendingClick.id !== id) return;
+  pendingClick.acked = true;
+  pendingClick.el.classList.add('acked');
+  clearTimeout(pendingClick.timer);
+  // If the click hit static background and paints no new frame, settle cleanly instead of spinning.
+  const el = pendingClick.el;
+  pendingClick.timer = setTimeout(() => doneClickMark(el), 280);
 }
 
 // ---- pointer gestures ----
+// Desktop mouse sends real hover, press, drag, release, and multi-click immediately.
+// Touch/pen keeps 1-finger pan/scroll + fling, 2-finger pinch-zoom, and tap.
+const BTN_NAME = ['left', 'middle', 'right'];
 const pts = new Map();
 let one = null, pinch = null, wasPinch = false, fling = null;
+let mouseDown = null, lastHoverAt = 0, lastDragAt = 0, lastMouseClick = { x: 0, y: 0, at: 0, n: 0 };
+
 stage.addEventListener('pointerdown', (e) => {
   if (!$('cover').hidden || !$('home').hidden) return;
+  if (e.pointerType === 'mouse') {
+    const p = toPage(e.clientX, e.clientY);
+    if (p.x < 0 || p.y < 0 || p.x >= meta.w || p.y >= meta.h) return;
+    stage.setPointerCapture(e.pointerId);
+    const button = BTN_NAME[e.button] || 'left';
+    const now = performance.now();
+    const sameSpot = button === 'left' && now - lastMouseClick.at < 420 && Math.hypot(e.clientX - lastMouseClick.x, e.clientY - lastMouseClick.y) < 8;
+    const clickCount = sameSpot ? Math.min(3, lastMouseClick.n + 1) : 1;
+    if (button === 'left') lastMouseClick = { x: e.clientX, y: e.clientY, at: now, n: clickCount };
+    const mark = button === 'left' ? createClickMark(e.clientX, e.clientY) : null;
+    mouseDown = { id: e.pointerId, x0: e.clientX, y0: e.clientY, button, clickCount, moved: false, mark };
+    send({ t: 'mouse', type: 'mousePressed', x: round1(p.x), y: round1(p.y), button, buttons: e.buttons || (1 << e.button), clickCount });
+    return;
+  }
   stage.setPointerCapture(e.pointerId);
   cancelAnimationFrame(fling);
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pts.size === 1) { one = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t0: performance.now(), moved: false, v: { x: 0, y: 0 }, tl: performance.now() }; wasPinch = false; }
+  if (pts.size === 1) {
+    const mark = createClickMark(e.clientX, e.clientY);
+    one = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t0: performance.now(), moved: false, v: { x: 0, y: 0 }, tl: performance.now(), mark };
+    wasPinch = false;
+  }
   if (pts.size === 2) {
+    if (one?.mark) { one.mark.remove(); one.mark = null; }
     const [a, b] = [...pts.values()];
     pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, s: view.s, ox: view.ox, oy: view.oy };
     wasPinch = true;
   }
 });
+
 stage.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse') {
+    if (!$('cover').hidden || !$('home').hidden || !meta.w) return;
+    const p = toPage(e.clientX, e.clientY);
+    const now = performance.now();
+    if (mouseDown && mouseDown.id === e.pointerId) {
+      if (!mouseDown.moved && Math.hypot(e.clientX - mouseDown.x0, e.clientY - mouseDown.y0) > 6) {
+        mouseDown.moved = true;
+        if (mouseDown.mark) { mouseDown.mark.remove(); mouseDown.mark = null; }
+      }
+      if (now - lastDragAt >= 30) {
+        lastDragAt = now;
+        const cx = Math.max(0, Math.min(meta.w - 1, p.x)), cy = Math.max(0, Math.min(meta.h - 1, p.y));
+        send({ t: 'mouse', type: 'mouseMoved', x: round1(cx), y: round1(cy), button: mouseDown.button, buttons: e.buttons });
+      }
+      return;
+    }
+    if (p.x >= 0 && p.y >= 0 && p.x < meta.w && p.y < meta.h && now - lastHoverAt >= 60) {
+      lastHoverAt = now;
+      send({ t: 'mouse', type: 'mouseMoved', x: round1(p.x), y: round1(p.y), button: 'none', buttons: 0 });
+    }
+    return;
+  }
   if (!pts.has(e.pointerId)) return;
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pts.size >= 2 && pinch) {
@@ -381,7 +503,10 @@ stage.addEventListener('pointermove', (e) => {
   }
   if (!one || wasPinch) return;
   const dx = e.clientX - one.x, dy = e.clientY - one.y, now = performance.now();
-  if (!one.moved && Math.hypot(e.clientX - one.x0, e.clientY - one.y0) > 8) one.moved = true;
+  if (!one.moved && Math.hypot(e.clientX - one.x0, e.clientY - one.y0) > 10) {
+    one.moved = true;
+    if (one.mark) { one.mark.remove(); one.mark = null; }
+  }
   if (one.moved) {
     pan(dx, dy, { x: e.clientX, y: e.clientY });
     const dt = Math.max(1, now - one.tl);
@@ -389,20 +514,49 @@ stage.addEventListener('pointermove', (e) => {
   }
   one.x = e.clientX; one.y = e.clientY; one.tl = now;
 });
+
 const up = (e) => {
+  if (e.pointerType === 'mouse') {
+    if (!mouseDown || mouseDown.id !== e.pointerId) return;
+    const md = mouseDown;
+    mouseDown = null;
+    const p = toPage(e.clientX, e.clientY);
+    const cx = Math.max(0, Math.min(meta.w - 1, p.x)), cy = Math.max(0, Math.min(meta.h - 1, p.y));
+    const cid = ++clickSeq;
+    send({ t: 'mouse', type: 'mouseReleased', id: cid, x: round1(cx), y: round1(cy), button: md.button, buttons: e.buttons, clickCount: md.clickCount });
+    if (md.mark) {
+      if (!md.moved && e.type === 'pointerup') { waitClickMark(md.mark, cid); kbReset(); }
+      else md.mark.remove();
+    } else if (!md.moved && e.type === 'pointerup') {
+      kbReset();
+    }
+    return;
+  }
   if (!pts.has(e.pointerId)) return;
   pts.delete(e.pointerId);
   if (pts.size < 2) pinch = null;
   if (pts.size > 0) return;
   if (one && !wasPinch) {
-    if (!one.moved && performance.now() - one.t0 < 800) {
+    if (e.type === 'pointerup' && !one.moved && performance.now() - one.t0 < 1000) {
       const p = toPage(one.x0, one.y0);
-      if (p.x >= 0 && p.y >= 0 && p.x < meta.w && p.y < meta.h) { send({ t: 'tap', x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 }); ripple(one.x0, one.y0); kbReset(); }
-    } else if (one.moved && Math.hypot(one.v.x, one.v.y) > 0.35) {
-      let v = { ...one.v }, at = { x: one.x, y: one.y };
-      const step = () => { v = { x: v.x * 0.93, y: v.y * 0.93 }; pan(v.x * 16, v.y * 16, at); if (Math.hypot(v.x, v.y) > 0.05) fling = requestAnimationFrame(step); };
-      fling = requestAnimationFrame(step);
+      if (p.x >= 0 && p.y >= 0 && p.x < meta.w && p.y < meta.h) {
+        const cid = ++clickSeq;
+        send({ t: 'tap', id: cid, x: round1(p.x), y: round1(p.y) });
+        waitClickMark(one.mark || createClickMark(one.x0, one.y0), cid);
+        kbReset();
+      } else if (one.mark) {
+        one.mark.remove();
+      }
+    } else {
+      if (one.mark) one.mark.remove();
+      if (one.moved && Math.hypot(one.v.x, one.v.y) > 0.35) {
+        let v = { ...one.v }, at = { x: one.x, y: one.y };
+        const step = () => { v = { x: v.x * 0.93, y: v.y * 0.93 }; pan(v.x * 16, v.y * 16, at); if (Math.hypot(v.x, v.y) > 0.05) fling = requestAnimationFrame(step); };
+        fling = requestAnimationFrame(step);
+      }
     }
+  } else if (one?.mark) {
+    one.mark.remove();
   }
   one = null;
 };
@@ -455,22 +609,30 @@ addEventListener('keydown', (e) => {
 });
 
 // ---- bars ----
-$('urlform').onsubmit = (e) => { e.preventDefault(); send({ t: 'nav', url: $('url').value }); $('url').blur(); };
+$('urlform').onsubmit = (e) => { e.preventDefault(); setLoadBar(true); send({ t: 'nav', url: $('url').value }); $('url').blur(); };
 $('url').addEventListener('focus', () => $('url').select());
-$('back').onclick = () => send({ t: 'back' });
-$('fwd').onclick = () => send({ t: 'fwd' });
-$('reload').onclick = () => send({ t: 'reload' });
+$('back').onclick = () => { setLoadBar(true); send({ t: 'back' }); };
+$('fwd').onclick = () => { setLoadBar(true); send({ t: 'fwd' }); };
+$('reload').onclick = () => { setLoadBar(true); send({ t: 'reload' }); };
 $('fit').onclick = () => measure(true);
 $('handback').onclick = () => { $('handback').disabled = true; send({ t: 'handback' }); };
 
 function sendLayout() {
   const r = stage.getBoundingClientRect();
   const w = Math.round(r.width), h = Math.round(r.height);
+  if (!w || !h) return;
+  const dpr = Math.min(2, Math.max(1, devicePixelRatio || 1));
   if (phoneLayout) {
     if (sentInitLayout && sentInitLayout.m && sentInitLayout.w === w && sentInitLayout.h === h && meta.w === w) return;
     sentInitLayout = { m: true, w, h };
-    send({ t: 'layout', mobile: true, w, h, dpr: Math.min(2, devicePixelRatio || 1) });
+    send({ t: 'layout', mobile: true, w, h, dpr });
+  } else if (w >= 900) {
+    const dw = Math.min(1920, w), dh = Math.min(1200, Math.max(500, h));
+    if (sentInitLayout && !sentInitLayout.m && sentInitLayout.w === dw && sentInitLayout.h === dh && meta.w === dw && meta.h === dh) return;
+    sentInitLayout = { m: false, w: dw, h: dh };
+    send({ t: 'layout', mobile: false, w: dw, h: dh, dpr });
   } else {
+    if (sentInitLayout && !sentInitLayout.m && sentInitLayout.w === 0) return;
     sentInitLayout = { m: false, w: 0, h: 0 };
     send({ t: 'layout', mobile: false });
   }
@@ -497,7 +659,7 @@ if ($('quality')) {
   qualityButton();
 }
 let resizeT = null;
-new ResizeObserver(() => { clearTimeout(resizeT); resizeT = setTimeout(() => { measure(false); if (phoneLayout) sendLayout(); }, 250); }).observe(stage);
+new ResizeObserver(() => { clearTimeout(resizeT); resizeT = setTimeout(() => { measure(false); sendLayout(); }, 250); }).observe(stage);
 
 function drawTabs() {
   const box = $('tablist');
@@ -549,7 +711,7 @@ function requestHome(fresh = false) {
 }
 loadHomeCache();
 const isBlank = (u) => !u || u === 'about:blank' || /^chrome:\/\/(newtab|new-tab-page)|^chrome-search:/i.test(u);
-const go = (url) => { $('home').classList.add('busy'); send({ t: 'nav', url }); setTimeout(() => $('home').classList.remove('busy'), 4000); };
+const go = (url) => { $('home').classList.add('busy'); setLoadBar(true); send({ t: 'nav', url }); setTimeout(() => $('home').classList.remove('busy'), 4000); };
 
 function icon(host, big) {
   const src = homeData?.icons?.[host];

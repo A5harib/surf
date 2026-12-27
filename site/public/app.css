@@ -88,8 +88,21 @@ body.live { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: no
 .banner .meta { font-size: 12px; }
 #stage { position: relative; flex: 1; overflow: hidden; background: #08090a; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; image-rendering: auto; }
-.ripple { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; border: 2px solid var(--amber); pointer-events: none; animation: rip .45s ease-out forwards; }
-@keyframes rip { from { opacity: 1; transform: scale(.5); } to { opacity: 0; transform: scale(1.6); } }
+#loadbar { position: absolute; left: 0; right: 0; top: 0; height: 2.5px; z-index: 5; pointer-events: none; opacity: 0; transition: opacity .22s ease; background: rgb(233 185 73 / .14); overflow: hidden; }
+#loadbar::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--amber); box-shadow: 0 0 8px rgb(233 185 73 / .55); }
+#loadbar.on { opacity: 1; }
+#loadbar.on::before { width: 42%; animation: loadslide 1.15s cubic-bezier(.4, 0, .2, 1) infinite; }
+#loadbar.done { opacity: 0; }
+#loadbar.done::before { width: 100%; animation: none; transition: width .16s ease-out; }
+@keyframes loadslide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+.click-mark { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; pointer-events: none; z-index: 4; }
+.click-mark.down { border: 2px solid rgb(233 185 73 / .9); background: rgb(233 185 73 / .22); transform: scale(.58); transition: transform .08s ease-out; }
+.click-mark.wait { border: 2px solid rgb(233 185 73 / .3); border-top-color: var(--amber); background: rgb(233 185 73 / .08); animation: cm-pop .16s ease-out forwards, cm-spin .65s linear infinite; }
+.click-mark.wait.acked { border-color: rgb(76 195 138 / .35); border-top-color: var(--ok); background: rgb(76 195 138 / .08); }
+.click-mark.done { border: 2px solid var(--amber); opacity: 0; transform: scale(1.45); transition: opacity .22s ease-out, transform .22s ease-out; }
+.click-mark.done.acked { border-color: var(--ok); }
+@keyframes cm-pop { from { transform: scale(.65); opacity: 1; } to { transform: scale(1.08); opacity: 1; } }
+@keyframes cm-spin { from { rotate: 0deg; } to { rotate: 360deg; } }
 .cover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; background: rgb(8 9 10 / .92); }
 .cover p { margin: 0; max-width: 320px; color: var(--muted); }
 .cover .big { color: var(--text); font-size: 18px; font-weight: 700; }

@@ -60,8 +60,22 @@ await test('device, api and live keys are distinct and stable', () => {
   ok(s !== sign.requestSig(sign.apiKey(d1), { method: 'POST', path: '/v1/x', ts: 2, body: '{}' }), 'ts is signed');
 });
 
-const { normalizeUrl } = await import('../../src/remote/view.js');
+const { normalizeUrl, initialTier, chooseTier } = await import('../../src/remote/view.js');
 const { profileOf } = await import('../../src/remote/config.js');
+await test('adaptive tier logic keeps desktop sharp over high-RTT tunnels and drops only on real congestion', () => {
+  eq(initialTier({ qMode: 'auto', mobile: false, net: '4g', hasHints: true }), 3, 'desktop starts high');
+  eq(initialTier({ qMode: 'auto', mobile: true, net: '4g', hasHints: true }), 1, 'mobile starts low for fast first paint');
+  eq(initialTier({ qMode: 'saver', mobile: false, net: '4g', hasHints: true }), 0, 'explicit saver');
+  // 240ms tunnel RTT with fast transfer (excessMs=25) must stay in high
+  const steady = chooseTier({ tierIdx: 3, qMode: 'auto', lastFrameMs: 265, excessMs: 25, ewmaExcessMs: 30, ewmaBps: 2_500_000, fastStreak: 2, dropped: false });
+  eq(steady.target, 3, 'high RTT without transfer excess stays high');
+  // Real 2G/3G congestion (excessMs=900, ewmaBps=200kbps) drops to saver
+  const slow = chooseTier({ tierIdx: 3, qMode: 'auto', lastFrameMs: 1250, excessMs: 900, ewmaExcessMs: 700, ewmaBps: 200_000, fastStreak: 0, dropped: false });
+  eq(slow.target, 0, 'real low bandwidth drops to saver');
+  // Recovery out of saver once excessMs is clean and ewmaBps climbs
+  const up1 = chooseTier({ tierIdx: 0, qMode: 'auto', lastFrameMs: 220, excessMs: 40, ewmaExcessMs: 50, ewmaBps: 350_000, fastStreak: 1, dropped: false });
+  eq(up1.target, 1, 'recovers from saver to low');
+});
 await test('profileOf derives the profile name from SURF_HOME', () => {
   eq(profileOf(HOME), 'default');
   eq(profileOf(path.join(HOME, 'profiles', 'a5harib')), 'a5harib');
@@ -186,10 +200,11 @@ await test('a live socket gets hello, the page, tabs and JPEG frames', async () 
   await until(() => v.msgs.find((m) => m.t === 'tabs')?.tabs.length >= 1, 5000, 'tabs');
 });
 
-await test('a tap clicks the button under it, as trusted input', async () => {
-  v.send({ t: 'tap', x: 100, y: 110 });
+await test('a tap clicks the button under it, as trusted input, and returns ack_in', async () => {
+  v.send({ t: 'tap', id: 42, x: 100, y: 110 });
   await until(async () => (await evalIn('window.hits.length')) === '1' || (await evalIn('window.hits.length')) === 1, 5000, 'click');
   eq(String(await evalIn('window.hits[0]')), 'true');
+  await until(() => v.msgs.find((m) => m.t === 'ack_in' && m.id === 42), 5000, 'ack_in');
 });
 
 await test('text and keys land in the focused field', async () => {
@@ -204,18 +219,25 @@ await test('the wheel scrolls the page', async () => {
   await until(async () => Number(await evalIn('scrollY')) > 100, 5000, 'scrollY');
 });
 
-await test('navigate from the address bar, then back', async () => {
+await test('navigate from the address bar emits loading state, then back', async () => {
+  const beforeLoad = v.msgs.length;
   v.send({ t: 'nav', url: PAGE + 'two' });
   await until(() => v.msgs.find((m) => m.t === 'page' && m.url.endsWith('/two')), 8000, 'second page');
+  ok(v.msgs.slice(beforeLoad).some((m) => m.t === 'loading' && m.on === true), 'loading started');
+  await until(() => v.msgs.slice(beforeLoad).some((m) => m.t === 'loading' && m.on === false), 5000, 'loading stopped');
   v.send({ t: 'back' });
   await until(() => v.msgs.filter((m) => m.t === 'page').at(-1)?.url === PAGE, 8000, 'back');
 });
 
-await test('phone layout resizes the remote viewport, and off restores it', async () => {
+await test('phone layout and desktop stage layout resize the remote viewport, and off restores it', async () => {
+  const origW = v.msgs.find((m) => m.t === 'meta')?.w;
+  ok(origW > 800, `origW=${origW}`);
   v.send({ t: 'layout', mobile: true, w: 390, h: 700, dpr: 2 });
   await until(() => v.msgs.filter((m) => m.t === 'meta').at(-1)?.w === 390, 8000, 'meta w 390');
+  v.send({ t: 'layout', mobile: false, w: 1440, h: 860, dpr: 1 });
+  await until(() => v.msgs.filter((m) => m.t === 'meta').at(-1)?.w === 1440, 8000, 'meta w 1440');
   v.send({ t: 'layout', mobile: false });
-  await until(() => v.msgs.filter((m) => m.t === 'meta').at(-1)?.w > 390, 8000, 'meta back to desktop');
+  await until(() => v.msgs.filter((m) => m.t === 'meta').at(-1)?.w === origW, 8000, `meta back to ${origW} desktop`);
 });
 
 await test('an agent drives the same browser while the view is open', async () => {

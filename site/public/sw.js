@@ -1,6 +1,6 @@
 // Push notifications for takeovers, opening them when tapped, and stale-while-revalidate caching of the
 // static app shell so cold opens on slow or spotty mobile networks paint immediately.
-const SHELL_CACHE = 'surf-shell-v1';
+const SHELL_CACHE = 'surf-shell-v2';
 const SHELL_ASSETS = ['/', '/index.html', '/live.html', '/app.css', '/common.js', '/openurl.js', '/live.js', '/app.js', '/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {

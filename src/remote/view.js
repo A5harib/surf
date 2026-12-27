@@ -163,23 +163,58 @@ const num = (v, lo, hi, d = 0) => { const n = Number(v); return Number.isFinite(
 // Keep everyNthFrame=1 so single-frame paints (taps, keystrokes) are never skipped by Chrome;
 // backpressure (inflight=1 + latest-frame overwrite) naturally caps FPS to what the link can carry.
 // Keep dpr>=1 on saver so Page.startScreencast downscales fast motion frames via maxW/maxH while
-// post-scroll settle stills (Page.captureScreenshot) render crisp 1x CSS pixels for readable text.
-const TIERS = [
-  { name: 'saver', dpr: 1,   maxW: 300, maxH: 620,  deskW: 600,  deskH: 900,  quality: 22, settleQ: 58, nth: 1, inflight: 1, settleMs: 750 },
-  { name: 'low',   dpr: 1,   maxW: 360, maxH: 760,  deskW: 780,  deskH: 1180, quality: 30, settleQ: 64, nth: 1, inflight: 1, settleMs: 600 },
-  { name: 'med',   dpr: 1.5, maxW: 560, maxH: 1160, deskW: 1100, deskH: 1600, quality: 46, settleQ: 72, nth: 1, inflight: 1, settleMs: 450 },
-  { name: 'high',  dpr: 2,   maxW: 900, maxH: 1800, deskW: 1440, deskH: 2200, quality: 62, settleQ: 76, nth: 1, inflight: 2, settleMs: 0   },
+// post-scroll settle stills (Page.captureScreenshot) render crisp pixels for readable text.
+export const TIERS = [
+  { name: 'saver', dpr: 1,   maxW: 300, maxH: 620,  deskW: 800,  deskH: 1100, quality: 22, deskQ: 34, settleQ: 58, deskSettleQ: 68, nth: 1, inflight: 1, settleMs: 700 },
+  { name: 'low',   dpr: 1,   maxW: 360, maxH: 760,  deskW: 1024, deskH: 1360, quality: 30, deskQ: 46, settleQ: 64, deskSettleQ: 74, nth: 1, inflight: 1, settleMs: 550 },
+  { name: 'med',   dpr: 1.5, maxW: 560, maxH: 1160, deskW: 1360, deskH: 1800, quality: 46, deskQ: 62, settleQ: 72, deskSettleQ: 80, nth: 1, inflight: 1, settleMs: 420 },
+  { name: 'high',  dpr: 2,   maxW: 900, maxH: 1800, deskW: 1920, deskH: 2400, quality: 64, deskQ: 78, settleQ: 78, deskSettleQ: 86, nth: 1, inflight: 1, settleMs: 350 },
 ];
 
-function initialTier({ qMode, mobile, net, hasHints }) {
+export function initialTier({ qMode, mobile, net, hasHints }) {
   if (qMode === 'saver') return 0;
   if (qMode === 'sharp') return 3;
   if (net === 'save' || net === 'slow-2g' || net === '2g') return 0;
   if (net === '3g') return 1;
   // Mobile in auto starts at tier 1 (fast ~15-25 KB first paint) and promotes to med/high on fast links.
   if (mobile) return 1;
-  // Legacy raw WS clients without hints get desktop quality so tests and simple clients behave identically.
-  return hasHints ? 2 : 3;
+  // Desktop starts crisp (high) and steps down only if real transfer congestion occurs.
+  return 3;
+}
+
+// Decide the next quality tier from transfer excess over RTT (not raw latency) so fast links
+// behind a 150-300ms tunnel stay sharp while congested 2G/3G links still adapt down quickly.
+export function chooseTier({ tierIdx, qMode, lastFrameMs, excessMs, ewmaExcessMs, ewmaBps, fastStreak, dropped }) {
+  if (qMode !== 'auto') return { target: tierIdx, fastStreak };
+
+  const downTarget =
+    dropped ? Math.max(0, tierIdx - 1)
+    : (excessMs > 850 || lastFrameMs > 2200 || ewmaBps < 260_000) ? 0
+    : (excessMs > 480 || ewmaBps < 550_000) ? 1
+    : (excessMs > 240 || ewmaBps < 1_400_000) ? 2
+    : 3;
+
+  if (downTarget < tierIdx) {
+    return { target: downTarget, fastStreak: 0 };
+  }
+
+  const canPromote =
+    (tierIdx === 0 && excessMs < 420 && ewmaExcessMs < 420 && ewmaBps > 260_000) ||
+    (tierIdx === 1 && excessMs < 240 && ewmaExcessMs < 240 && ewmaBps > 650_000) ||
+    (tierIdx === 2 && excessMs < 140 && ewmaExcessMs < 130 && ewmaBps > 1_600_000);
+
+  if (!dropped && canPromote) {
+    const streak = fastStreak + 1;
+    if (streak >= 2) {
+      const upTarget = (tierIdx < 3 && ewmaExcessMs < 130 && ewmaBps > 1_600_000) ? 3
+        : (tierIdx < 2 && ewmaExcessMs < 240 && ewmaBps > 650_000) ? 2
+        : 1;
+      return { target: Math.max(tierIdx, upTarget), fastStreak: streak };
+    }
+    return { target: tierIdx, fastStreak: streak };
+  }
+
+  return { target: tierIdx, fastStreak: 0 };
 }
 
 class Viewer {
@@ -191,27 +226,35 @@ class Viewer {
     this.wantTab = tab || null;
     this.page = null;
     this.cdp = null;
+    this.mainFrameId = null;
     this.latest = null;  // newest frame not yet sent: { buf, w, h, settle }
     this.inflight = 0;
-    this.sentQueue = []; // FIFO of { sentAt, bytes, settle } for throughput/RTT estimation
+    this.sentQueue = []; // FIFO of { sentAt, bytes, settle } for throughput/congestion estimation
     this.lastSentBuf = null;
+    this.lastScreencastBuf = null;
     this.meta = { w: 0, h: 0 };
     this.qMode = ['auto', 'saver', 'sharp'].includes(qMode) ? qMode : 'auto';
     this.webp = !!webp;
-    this.tierIdx = initialTier({ qMode: this.qMode, mobile: !!layout, net, hasHints });
+    const isMob = !!(layout && layout.mobile);
+    this.tierIdx = initialTier({ qMode: this.qMode, mobile: isMob, net, hasHints });
     this.clientDpr = layout ? layout.dpr : 2;
-    this.layout = layout ? { w: layout.w, h: layout.h, dpr: this.effectiveDpr(layout.dpr) } : null;
+    this.layout = layout ? { mobile: isMob, w: layout.w, h: layout.h, dpr: this.effectiveDpr(layout.dpr, isMob) } : null;
     this.appliedDpr = null;
     this.screencastOn = false;
-    this.ewmaFrameMs = 250;
+    this.loading = false;
+    this.loadingTimer = null;
+    this.ewmaFrameMs = 200;
+    this.ewmaExcessMs = 70;
     this.ewmaRttMs = 120;
-    this.ewmaBps = 600_000;
+    this.ewmaBps = isMob ? 800_000 : 2_400_000;
     this.fastStreak = 0;
     this.lastTierChangeAt = 0;
     this.gen = 0;        // incremented on input/scroll/nav to cancel stale settle captures
     this.settleTimer = null;
     this.pendingWheel = null;
     this.wheelBusy = false;
+    this.pendingMove = null;
+    this.moveBusy = false;
     this.tabsSig = '';
     this.closed = false;
     this.offPage = null;
@@ -219,7 +262,11 @@ class Viewer {
   }
 
   tier() { return TIERS[this.tierIdx]; }
-  effectiveDpr(want = this.clientDpr) { return Math.min(num(want, 1, 3, 2), this.tier().dpr); }
+  isMobileLayout() { return !!(this.layout && this.layout.mobile); }
+  effectiveDpr(want = this.clientDpr, mobile = this.isMobileLayout()) {
+    const cap = mobile ? this.tier().dpr : Math.min(2, this.tier().dpr);
+    return Math.min(num(want, 1, 3, 2), cap);
+  }
 
   send(obj) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(obj)); }
 
@@ -279,10 +326,26 @@ class Viewer {
     this.send({ t: 'page', id: tabId(p), url: p.url(), title: await titleOf(p, 500), back: !!h && h.currentIndex > 0, fwd: !!h && h.currentIndex < h.entries.length - 1 });
   }
 
+  setLoading(on) {
+    const next = !!on;
+    clearTimeout(this.loadingTimer);
+    this.loadingTimer = null;
+    if (next) {
+      this.loadingTimer = setTimeout(() => { this.loadingTimer = null; this.setLoading(false); }, 20000);
+    }
+    if (this.loading === next) return;
+    this.loading = next;
+    this.send({ t: 'loading', on: next });
+  }
+
   async detach() {
     clearTimeout(this.settleTimer);
     this.settleTimer = null;
+    this.setLoading(false);
     this.lastSentBuf = null;
+    this.lastScreencastBuf = null;
+    this.mainFrameId = null;
+    this.pendingMove = null;
     const c = this.cdp, p = this.page;
     this.cdp = null;
     this.page = null;
@@ -298,17 +361,19 @@ class Viewer {
 
   screencastParams() {
     const t = this.tier();
+    const mob = this.isMobileLayout();
     return {
       format: 'jpeg',
-      quality: t.quality,
-      maxWidth: this.layout ? t.maxW : t.deskW,
-      maxHeight: this.layout ? t.maxH : t.deskH,
+      quality: mob ? t.quality : t.deskQ,
+      maxWidth: mob ? t.maxW : t.deskW,
+      maxHeight: mob ? t.maxH : t.deskH,
       everyNthFrame: t.nth,
     };
   }
 
   async restartScreencast(c = this.cdp) {
     if (!c || this.cdp !== c) return;
+    this.lastScreencastBuf = null;
     // CDP rejects Page.startScreencast with "Screencast is already active" unless stopped first.
     if (this.screencastOn) {
       await race(c.send('Page.stopScreencast'), 600);
@@ -326,13 +391,23 @@ class Viewer {
     this.gen++;
     let gotFirst = false;
     const c = this.cdp = await S.session.context.newCDPSession(page);
+    await c.send('Page.enable').catch(() => {});
+    const tree = await race(c.send('Page.getFrameTree'), 500);
+    if (this.cdp !== c || this.closed) return;
+    this.mainFrameId = tree?.frameTree?.frame?.id || null;
+    const isMain = (fid) => !fid || !this.mainFrameId || fid === this.mainFrameId;
+    c.on('Page.frameRequestedNavigation', (e) => { if (this.cdp === c && isMain(e?.frameId)) this.setLoading(true); });
+    c.on('Page.frameStartedLoading', (e) => { if (this.cdp === c && isMain(e?.frameId)) this.setLoading(true); });
+    c.on('Page.frameStoppedLoading', (e) => { if (this.cdp === c && isMain(e?.frameId)) this.setLoading(false); });
     c.on('Page.screencastFrame', (e) => {
       c.send('Page.screencastFrameAck', { sessionId: e.sessionId }).catch(() => {});
       if (this.cdp !== c) return;
       gotFirst = true;
       const buf = Buffer.from(e.data, 'base64');
-      // Ignore identical compositor ticks before bumping gen so they never cancel a pending settle-sharp frame.
-      if (this.lastSentBuf && buf.length === this.lastSentBuf.length && buf.equals(this.lastSentBuf)) return;
+      // Compare against the last screencast JPEG (not lastSentBuf, which may be a WebP settle still)
+      // so identical compositor ticks after a settle frame never overwrite crisp text with lower-res JPEG.
+      if (this.lastScreencastBuf && buf.length === this.lastScreencastBuf.length && buf.equals(this.lastScreencastBuf)) return;
+      this.lastScreencastBuf = buf;
       this.gen++;
       this.latest = { buf, w: Math.round(e.metadata.deviceWidth), h: Math.round(e.metadata.deviceHeight), settle: false };
       this.pump();
@@ -347,24 +422,26 @@ class Viewer {
     if (!gotFirst && this.cdp === c && !this.closed) await this.still(c, page, { settle: false });
     const info = () => { this.gen++; this.pageInfo().catch(() => {}); };
     const nav = (f) => { if (f === page.mainFrame()) info(); };
-    page.on('framenavigated', nav); page.on('load', info);
-    this.offPage = () => { page.off('framenavigated', nav); page.off('load', info); };
+    const onLoad = () => { this.setLoading(false); info(); };
+    page.on('framenavigated', nav); page.on('load', onLoad);
+    this.offPage = () => { page.off('framenavigated', nav); page.off('load', onLoad); };
     await this.pageInfo();
     await this.sendTabs(true);
   }
 
-  scheduleSettle() {
+  scheduleSettle(overrideMs = null) {
     clearTimeout(this.settleTimer);
     this.settleTimer = null;
     const t = this.tier();
-    if (!t.settleMs || !this.cdp || this.closed) return;
+    const delay = overrideMs !== null ? overrideMs : t.settleMs;
+    if (!delay || !this.cdp || this.closed) return;
     const genAt = this.gen;
     this.settleTimer = setTimeout(() => {
       this.settleTimer = null;
       if (this.closed || !this.cdp || genAt !== this.gen) return;
-      if (this.inflight > 0 || this.latest) { this.scheduleSettle(); return; }
+      if (this.inflight > 0 || this.latest) { this.scheduleSettle(delay); return; }
       this.still(this.cdp, this.page, { settle: true, genAt }).catch(() => {});
-    }, t.settleMs);
+    }, delay);
   }
 
   pump() {
@@ -404,12 +481,22 @@ class Viewer {
     if (item) {
       const frameMs = Math.max(1, Date.now() - item.sentAt);
       const decodeMs = typeof d.decodeMs === 'number' && d.decodeMs >= 0 && d.decodeMs < 5000 ? d.decodeMs : 0;
+      const excessMs = Math.max(0, frameMs - decodeMs - this.ewmaRttMs);
       this.ewmaFrameMs = this.ewmaFrameMs * 0.65 + frameMs * 0.35;
-      // Estimate link throughput from wire time minus estimated RTT and client decode time.
-      const wireMs = Math.max(15, frameMs - decodeMs - Math.min(frameMs * 0.55, this.ewmaRttMs * 0.8));
-      const bps = (item.bytes * 8 * 1000) / wireMs;
-      this.ewmaBps = this.ewmaBps * 0.65 + bps * 0.35;
-      this.adapt(frameMs, false);
+      this.ewmaExcessMs = this.ewmaExcessMs * 0.65 + excessMs * 0.35;
+      // Only treat throughput samples as authoritative when the frame is large enough or genuinely delayed;
+      // tiny login/white-page frames arriving within RTT would otherwise divide small bytes by jitter and
+      // trap Auto in saver. When small frames arrive cleanly, let ewmaBps recover out of any prior drop.
+      if (item.bytes >= 10_000 || excessMs >= 180) {
+        const transferMs = Math.max(20, excessMs);
+        const bps = (item.bytes * 8 * 1000) / transferMs;
+        // Weight slow samples slightly faster so genuine 2G/3G congestion drops promptly.
+        const alpha = bps < this.ewmaBps ? 0.5 : 0.35;
+        this.ewmaBps = this.ewmaBps * (1 - alpha) + bps * alpha;
+      } else if (excessMs < 140) {
+        this.ewmaBps = Math.min(3_000_000, Math.max(this.ewmaBps, this.ewmaBps * 1.45 + 200_000));
+      }
+      this.adapt(frameMs, excessMs, false);
     }
     this.pump();
   }
@@ -419,40 +506,27 @@ class Viewer {
     this.inflight = Math.max(0, this.inflight - 1);
     if (this.inflight === 0) clearTimeout(this.ackTimer);
     this.ewmaBps = Math.min(this.ewmaBps * 0.5, 220_000);
-    this.adapt(2000, true);
+    this.ewmaExcessMs = Math.max(this.ewmaExcessMs, 1200);
+    this.adapt(2000, 1600, true);
     this.pump();
   }
 
-  adapt(lastFrameMs, dropped) {
+  adapt(lastFrameMs, excessMs, dropped) {
     if (this.qMode !== 'auto') return;
     const now = Date.now();
-    let target = this.tierIdx;
-    // Fast downgrade on congestion or slow frame delivery
-    if (dropped || lastFrameMs > 1200 || this.ewmaBps < 260_000 || this.ewmaRttMs > 480) {
-      target = 0;
-      this.fastStreak = 0;
-    } else if (lastFrameMs > 620 || this.ewmaBps < 620_000 || this.ewmaRttMs > 260) {
-      target = Math.min(this.tierIdx, 1);
-      this.fastStreak = 0;
-    } else if (lastFrameMs > 300 || this.ewmaBps < 2_000_000 || this.ewmaRttMs > 140) {
-      target = Math.min(this.tierIdx, 2);
-      this.fastStreak = 0;
-    } else {
-      this.fastStreak++;
-    }
-
-    // Fast upgrade on clearly fast links (e.g. Wi-Fi), gradual on borderline cellular.
-    if (!dropped && target >= this.tierIdx) {
-      if (this.tierIdx < 3 && this.fastStreak >= 2 && this.ewmaBps > 2_600_000 && this.ewmaFrameMs < 150 && this.ewmaRttMs < 110) {
-        target = 3;
-      } else if (this.tierIdx < 2 && this.fastStreak >= 2 && this.ewmaBps > 850_000 && this.ewmaFrameMs < 260 && this.ewmaRttMs < 220) {
-        target = 2;
-      } else if (this.tierIdx < 1 && this.fastStreak >= 2 && this.ewmaBps > 320_000 && this.ewmaFrameMs < 500 && this.ewmaRttMs < 380) {
-        target = 1;
-      }
-    }
-
-    const cooldown = target < this.tierIdx ? 900 : (target === 3 && this.ewmaBps > 3_500_000 ? 700 : 1800);
+    const next = chooseTier({
+      tierIdx: this.tierIdx,
+      qMode: this.qMode,
+      lastFrameMs,
+      excessMs,
+      ewmaExcessMs: this.ewmaExcessMs,
+      ewmaBps: this.ewmaBps,
+      fastStreak: this.fastStreak,
+      dropped,
+    });
+    this.fastStreak = next.fastStreak;
+    const target = next.target;
+    const cooldown = target < this.tierIdx ? 900 : (target === 3 && this.ewmaBps > 2_800_000 ? 700 : 1600);
     if (target !== this.tierIdx && (dropped || now - this.lastTierChangeAt >= cooldown)) {
       this.setTier(target);
     }
@@ -468,7 +542,7 @@ class Viewer {
     this.sendQuality();
     if (!this.cdp) return;
     if (this.layout) {
-      const wantDpr = this.effectiveDpr();
+      const wantDpr = this.effectiveDpr(this.clientDpr, this.layout.mobile);
       if (wantDpr !== this.layout.dpr) {
         this.layout = { ...this.layout, dpr: wantDpr };
         await this.applyLayout();
@@ -482,8 +556,9 @@ class Viewer {
   async still(c = this.cdp, page = this.page, { settle = false, genAt = null } = {}) {
     if (!c || !page) return;
     const t = this.tier();
+    const mob = this.isMobileLayout();
     const vp = this.layout ? [this.layout.w, this.layout.h] : (await race(page.evaluate(() => [innerWidth, innerHeight]), 800) || [this.meta.w || 1280, this.meta.h || 800]);
-    const quality = settle ? t.settleQ : t.quality;
+    const quality = settle ? (mob ? t.settleQ : t.deskSettleQ) : (mob ? t.quality : t.deskQ);
     const format = this.webp && quality >= 50 ? 'webp' : 'jpeg';
     const shot = await capture(c, { format, quality }).catch(() => null);
     if (!shot || this.cdp !== c) return;
@@ -501,7 +576,7 @@ class Viewer {
       await this.cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => {});
     } else {
       this.appliedDpr = l.dpr;
-      await this.cdp.send('Emulation.setDeviceMetricsOverride', { width: l.w, height: l.h, deviceScaleFactor: l.dpr, mobile: true, screenWidth: l.w, screenHeight: l.h }).catch(() => {});
+      await this.cdp.send('Emulation.setDeviceMetricsOverride', { width: l.w, height: l.h, deviceScaleFactor: l.dpr, mobile: !!l.mobile, screenWidth: l.w, screenHeight: l.h }).catch(() => {});
     }
   }
 
@@ -514,26 +589,58 @@ class Viewer {
     if (!c) return;
     this.gen++;
     clearTimeout(this.settleTimer);
+    if (d.t !== 'mouse' || d.type !== 'mouseMoved') this.pendingMove = null;
     const mouse = (type, x, y, extra = {}) => c.send('Input.dispatchMouseEvent', { type, x, y, modifiers: 0, ...extra });
+    let quickSettle = false;
     if (d.t === 'tap') {
       const x = num(d.x, 0, 10000), y = num(d.y, 0, 10000);
-      await mouse('mouseMoved', x, y, { button: 'none' });
-      await mouse('mousePressed', x, y, { button: 'left', buttons: 1, clickCount: 1 });
-      await mouse('mouseReleased', x, y, { button: 'left', buttons: 0, clickCount: 1 });
+      // Pipeline all three events over the ordered CDP session to save two IPC round-trips per tap.
+      await Promise.all([
+        mouse('mouseMoved', x, y, { button: 'none' }),
+        mouse('mousePressed', x, y, { button: 'left', buttons: 1, clickCount: 1 }),
+        mouse('mouseReleased', x, y, { button: 'left', buttons: 0, clickCount: 1 }),
+      ]);
+      if (d.id !== undefined) this.send({ t: 'ack_in', id: d.id });
+      quickSettle = true;
     } else if (d.t === 'mouse' && ['mousePressed', 'mouseReleased', 'mouseMoved'].includes(d.type)) {
       await mouse(d.type, num(d.x, 0, 10000), num(d.y, 0, 10000), { button: ['left', 'right', 'middle', 'none'].includes(d.button) ? d.button : 'none', buttons: num(d.buttons, 0, 7), clickCount: num(d.clickCount, 0, 3) });
+      if (d.type === 'mouseReleased') {
+        if (d.id !== undefined) this.send({ t: 'ack_in', id: d.id });
+        quickSettle = true;
+      }
     } else if (d.t === 'wheel') {
       await mouse('mouseWheel', num(d.x, 0, 10000), num(d.y, 0, 10000), { deltaX: num(d.dx, -5000, 5000), deltaY: num(d.dy, -5000, 5000) });
     } else if (d.t === 'key' && Object.hasOwn(KEYS, d.key)) {
       const [vk, text] = KEYS[d.key];
       const modifiers = d.shift ? 8 : 0;
       const base = { key: d.key === 'Space' ? ' ' : d.key, code: d.key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers };
-      await c.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) });
-      await c.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+      await Promise.all([
+        c.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) }),
+        c.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }),
+      ]);
+      quickSettle = true;
     } else if (d.t === 'text' && typeof d.text === 'string' && d.text) {
       await c.send('Input.insertText', { text: d.text.slice(0, 5000) });
+      quickSettle = true;
     }
-    this.scheduleSettle();
+    this.scheduleSettle(quickSettle ? Math.min(this.tier().settleMs || 260, 260) : null);
+  }
+
+  queueMove(d) {
+    // Coalesce hover-only mouse moves out-of-band so moving the cursor never queues behind or delays clicks.
+    this.pendingMove = { x: num(d.x, 0, 10000), y: num(d.y, 0, 10000) };
+    if (this.moveBusy) return;
+    this.moveBusy = true;
+    (async () => {
+      while (this.pendingMove && !this.closed) {
+        const m = this.pendingMove;
+        this.pendingMove = null;
+        if (this.cdp) {
+          await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: m.x, y: m.y, button: 'none', buttons: 0, modifiers: 0 }).catch(() => {});
+        }
+      }
+      this.moveBusy = false;
+    })();
   }
 
   queueWheel(d) {
@@ -567,16 +674,17 @@ class Viewer {
         const url = normalizeUrl(d.url);
         if (!url) return this.send({ t: 'err', msg: 'Only http and https addresses open here.' });
         this.gen++;
+        this.setLoading(true);
         await this.cdp?.send('Page.navigate', { url });
         return;
       }
       case 'back': case 'fwd': {
         const h = await this.cdp?.send('Page.getNavigationHistory');
         const e = h?.entries[h.currentIndex + (d.t === 'back' ? -1 : 1)];
-        if (e) { this.gen++; await this.cdp.send('Page.navigateToHistoryEntry', { entryId: e.id }); }
+        if (e) { this.gen++; this.setLoading(true); await this.cdp.send('Page.navigateToHistoryEntry', { entryId: e.id }); }
         return;
       }
-      case 'reload': this.gen++; await this.cdp?.send('Page.reload', {}); return;
+      case 'reload': this.gen++; this.setLoading(true); await this.cdp?.send('Page.reload', {}); return;
       case 'tab': { const p = byId(d.id); if (p && p !== this.page) { if (this.t) this.t.page = p; await this.attach(p); } return; }
       case 'newtab': {
         if (browserState() !== 'up') return;
@@ -600,8 +708,13 @@ class Viewer {
       case 'layout': {
         if (d.mobile) {
           this.clientDpr = num(d.dpr, 1, 3, 2);
-          const next = { w: Math.round(num(d.w, 280, 1200, 390)), h: Math.round(num(d.h, 300, 2400, 700)), dpr: this.effectiveDpr(this.clientDpr) };
-          if (this.layout && this.layout.w === next.w && this.layout.h === next.h && this.layout.dpr === next.dpr) return;
+          const next = { mobile: true, w: Math.round(num(d.w, 280, 1200, 390)), h: Math.round(num(d.h, 300, 2400, 700)), dpr: this.effectiveDpr(this.clientDpr, true) };
+          if (this.layout && this.layout.mobile && this.layout.w === next.w && this.layout.h === next.h && this.layout.dpr === next.dpr) return;
+          this.layout = next;
+        } else if (Number(d.w) >= 900) {
+          this.clientDpr = num(d.dpr, 1, 3, 2);
+          const next = { mobile: false, w: Math.round(num(d.w, 900, 1920, 1280)), h: Math.round(num(d.h, 500, 1200, 800)), dpr: this.effectiveDpr(this.clientDpr, false) };
+          if (this.layout && !this.layout.mobile && this.layout.w === next.w && this.layout.h === next.h && this.layout.dpr === next.dpr) return;
           this.layout = next;
         } else {
           if (!this.layout) return;
@@ -630,6 +743,7 @@ class Viewer {
     clearInterval(this.timer);
     clearTimeout(this.ackTimer);
     clearTimeout(this.settleTimer);
+    clearTimeout(this.loadingTimer);
     viewers.delete(this);
     this.t?.viewers.delete(this);
     await this.detach();
@@ -643,11 +757,18 @@ export function upgrade(req, socket, head) {
   const u = new URL(req.url, 'http://x');
   const sp = u.searchParams;
   const mobile = sp.get('m') === '1';
+  const deskW = !mobile && sp.get('m') === '0' ? Number(sp.get('w')) : 0;
   const layout = mobile ? {
+    mobile: true,
     w: Math.round(num(sp.get('w'), 280, 1200, 390)),
     h: Math.round(num(sp.get('h'), 300, 2400, 700)),
     dpr: num(sp.get('dpr'), 1, 3, 2),
-  } : null;
+  } : (deskW >= 900 ? {
+    mobile: false,
+    w: Math.round(num(sp.get('w'), 900, 1920, 1280)),
+    h: Math.round(num(sp.get('h'), 500, 1200, 800)),
+    dpr: num(sp.get('dpr'), 1, 3, 2),
+  } : null);
   const opts = {
     who: (sp.get('who') || '').slice(0, 120),
     scope: sp.get('scope') === 'control' ? 'control' : 'view',
@@ -682,8 +803,9 @@ export function upgrade(req, socket, head) {
         v.ewmaRttMs = v.ewmaRttMs * 0.6 + Math.min(30000, Math.max(0, d.rtt)) * 0.4;
         return;
       }
-      // Wheel events coalesce out-of-band so scrolling stays responsive without queuing behind heavy ops.
+      // Wheel and hover-only mouse moves coalesce out-of-band so scrolling and hover never stall clicks.
       if (d.t === 'wheel') { v.queueWheel(d); return; }
+      if (d.t === 'mouse' && d.type === 'mouseMoved' && !d.buttons) { v.queueMove(d); return; }
       // Start-page data runs off the input chain so SQLite reads never delay taps or typing.
       if (d.t === 'home') {
         homeData({
