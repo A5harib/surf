@@ -61,6 +61,12 @@ await test('device, api and live keys are distinct and stable', () => {
 });
 
 const { normalizeUrl } = await import('../../src/remote/view.js');
+const { profileOf } = await import('../../src/remote/config.js');
+await test('profileOf derives the profile name from SURF_HOME', () => {
+  eq(profileOf(HOME), 'default');
+  eq(profileOf(path.join(HOME, 'profiles', 'a5harib')), 'a5harib');
+  eq(profileOf(path.join(HOME, 'sessions', 'work')), 'work');
+});
 await test('the address bar opens http(s) only, and searches words', () => {
   eq(normalizeUrl('example.com'), 'https://example.com');
   eq(normalizeUrl('https://a.b/c?d'), 'https://a.b/c?d');
@@ -266,6 +272,38 @@ await test('handoff start returns the direct surf-remote takeover link, and loca
   ok(r.ok, r.error);
   ok(r.out.includes('done: the person pressed Done'), r.out);
   await until(() => seen.takeovers.find((x) => x.op === 'end' && x.id === start.id), 5000, 'remote takeover ended when local finished');
+});
+
+await test('handoff start on a named cold profile emits profile=<name> in the takeover link and routes to that profile', async () => {
+  const workPaths = client.resolve('work');
+  const workSt = await client.ensureDaemon(workPaths);
+  try {
+    const [op] = await client.send(workSt, [{ cmd: 'open', args: [PAGE + 'two'], flags: {} }], 'agentw');
+    ok(op.ok, `work open: ${op.error}`);
+    // Do NOT call conn.beat() first: this tests a cold named-profile daemon before the connector watches it.
+    const [st] = await client.send(workSt, [{ cmd: 'handoff', args: ['start', 'Work profile check'], flags: { timeout: '60' } }], 'agentw');
+    ok(st.ok, st.error);
+    const start = await until(() => seen.takeovers.find((t) => t.op === 'start' && t.msg === 'Work profile check'), 10000, 'named profile takeover start');
+    eq(start.profile, 'work', 'site takeover profile:');
+    const wantRemoteUrl = `${SITE}/live.html?device=${DEVICE}&profile=work&takeover=site-${start.id}`;
+    ok(st.out.includes(`url: ${wantRemoteUrl}`), `expected named profile takeover url ${wantRemoteUrl} in:\n${st.out}`);
+    const [u] = await client.send(workSt, [{ cmd: 'handoff', args: ['url'], flags: {} }], 'agentw');
+    ok(u.ok && u.out.includes(`url: ${wantRemoteUrl}`), `named handoff url mismatch:\n${u.out}`);
+
+    const waiting = client.send(workSt, [{ cmd: 'handoff', args: ['wait'], flags: { timeout: '60' } }], 'agentw');
+    const tw = await open(tok({ prof: 'work', tk: start.id, sub: 'owner@example.com' }));
+    ok(tw.ok, 'work takeover socket');
+    const hello = await until(() => tw.msgs.find((m) => m.t === 'hello'), 5000, 'work hello');
+    eq(hello.profile, 'work', 'hello profile:');
+    eq(hello.takeover?.id, start.id, 'hello takeover id:');
+    tw.send({ t: 'handback' });
+    const [r] = await waiting;
+    ok(r.ok, r.error);
+    ok(/^done: handed back by owner@example\.com/.test(r.out), r.out);
+    tw.ws.close();
+  } finally {
+    await client.send(workSt, [{ cmd: 'stop', args: [], flags: {} }]).catch(() => {});
+  }
 });
 
 await test('a socket that stops refreshing its token is closed', async () => {

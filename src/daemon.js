@@ -517,6 +517,9 @@ async function execAll(cmds, s = session, opts = {}) {
         pushedOnClose = true;
         await safeAutoPush({ timeoutMs: c.flags?.force ? 2000 : 15000 });
       }
+      if (c.cmd === 'handoff' && hasRemoteFile()) {
+        await getRemoteView();
+      }
 
       work = execOne(c, s);
       // Swallow late rejections if deadline/abort wins the race.

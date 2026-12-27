@@ -16,6 +16,11 @@ export function baseOf(home) {
   const parent = path.basename(path.dirname(h));
   return parent === 'profiles' || parent === 'sessions' ? path.dirname(path.dirname(h)) : h;
 }
+export function profileOf(home) {
+  const h = path.resolve(home);
+  const parent = path.basename(path.dirname(h));
+  return parent === 'profiles' || parent === 'sessions' ? path.basename(h) : 'default';
+}
 export const baseHome = () => process.env.SURF_HOME || REPO_HOME;
 
 export const files = (base = baseHome()) => ({

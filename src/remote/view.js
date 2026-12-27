@@ -18,7 +18,7 @@ import { WebSocketServer } from 'ws';
 import { capture } from '../shot.js';
 import { emit } from '../events.js';
 import { HOME } from '../paths.js';
-import { readPairing, baseOf, takeoverUrl } from './config.js';
+import { readPairing, baseOf, profileOf, takeoverUrl } from './config.js';
 import { apiKey, requestSig } from './sign.js';
 import { homeData } from './home.js';
 
@@ -28,6 +28,7 @@ const fire = (type, data) => { try { emit(type, data); } catch {} };
 
 let S = null; // { session, agents, profile }
 export function init(ctx) { S = ctx; }
+const currentProfile = () => S?.profile || profileOf(HOME);
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024, perMessageDeflate: false });
 const viewers = new Set();
@@ -99,11 +100,11 @@ async function registerDirect(t, profile, title, url) {
 }
 
 // Called by the handoff when a paired connector is running. Returns what handoffLive needs from a view.
-export async function startTakeover({ page, msg, agent }) {
+export async function startTakeover({ page, msg, agent, profile: wantProfile }) {
   const id = crypto.randomBytes(9).toString('base64url');
   let resolveReady;
   const ready = new Promise((r) => { resolveReady = r; });
-  const profile = S?.profile || 'default';
+  const profile = wantProfile || currentProfile();
   const title = await titleOf(page, 600);
   const pageUrl = shortUrl(page.url());
   const t = { id, page, msg, agent: agent || '', started: Date.now(), done: false, by: null, viewers: new Set(), siteId: null, siteUrl: null, ready, resolveReady };
@@ -229,7 +230,7 @@ class Viewer {
   async start() {
     viewers.add(this);
     if (this.t) this.t.viewers.add(this);
-    this.send({ t: 'hello', profile: S?.profile || 'default', who: this.who, scope: this.scope, tier: this.tier().name, mode: this.qMode, takeover: this.t ? { id: this.t.id, msg: this.t.msg, agent: this.t.agent, since: this.t.started } : null });
+    this.send({ t: 'hello', profile: currentProfile(), who: this.who, scope: this.scope, tier: this.tier().name, mode: this.qMode, takeover: this.t ? { id: this.t.id, msg: this.t.msg, agent: this.t.agent, since: this.t.started } : null });
     fire('remote-view', { action: 'open', scope: this.scope, takeover: this.t?.id || null });
     if (this.scope !== 'control') {
       await this.pickAndAttach();
