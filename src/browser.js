@@ -21,6 +21,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
 import { HOME, PROFILE, CHROME_STATE } from './paths.js';
@@ -253,6 +254,31 @@ function killTree(pid) {
   try {
     if (WIN) execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
     else { try { process.kill(-pid, 'SIGKILL'); } catch { process.kill(pid, 'SIGKILL'); } }
+  } catch {}
+}
+
+// On Windows, Chrome's live taskbar icon comes from its HWND WM_SETICON, not the shortcut.
+// Apply surf.ico to the opened visible window in the background so it shows Surf's icon on the taskbar.
+function applyWindowIcon(pid) {
+  if (!WIN || !pid) return;
+  const repoIco = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'site', 'public', 'surf.ico');
+  const localIco = path.join(process.env.LOCALAPPDATA || '', 'surf', 'surf.ico');
+  const ico = fs.existsSync(localIco) ? localIco : fs.existsSync(repoIco) ? repoIco : null;
+  if (!ico) return;
+  const esc = ico.replace(/'/g, "''");
+  const ps = `
+$code = 'using System; using System.Runtime.InteropServices; public class SI { [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr LoadImage(IntPtr h, string s, uint t, int w, int ht, uint f); [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Set(IntPtr hw, string p) { var b = LoadImage(IntPtr.Zero, p, 1, 48, 48, 0x10); var s = LoadImage(IntPtr.Zero, p, 1, 16, 16, 0x10); if (b != IntPtr.Zero) SendMessage(hw, 0x80, (IntPtr)1, b); if (s != IntPtr.Zero) SendMessage(hw, 0x80, (IntPtr)0, s); } }'
+Add-Type -TypeDefinition $code
+for ($i = 0; $i -lt 40; $i++) {
+  $p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue
+  if (-not $p) { break }
+  if ($p.MainWindowHandle -ne 0) { [SI]::Set($p.MainWindowHandle, '${esc}'); break }
+  Start-Sleep -Milliseconds 150
+}
+`;
+  try {
+    const child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
   } catch {}
 }
 
@@ -505,6 +531,7 @@ export class Session {
     this.person = { pid: proc.pid, started: Date.now() };
     this.#writePersistState(true);
     this.#personWatch();
+    applyWindowIcon(proc.pid);
     console.log(`[${new Date().toISOString()}] person mode: plain Chrome pid ${proc.pid}, ${urls.length} tab(s)`);
   }
 
