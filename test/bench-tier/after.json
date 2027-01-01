@@ -1,36 +1,36 @@
 {
   "label": "after",
-  "timestamp": "2027-01-01T04:03:33.073Z",
+  "timestamp": "2027-01-01T04:21:26.343Z",
   "tier1Http": {
-    "coldNodeMs": 2009.8,
+    "coldNodeMs": 845.9,
     "coldRuns": [
-      783.3,
-      3236.2
+      920.7,
+      771
     ],
-    "warmTinyMs": 96.2,
-    "warmFormMs": 84.4,
-    "warmHeavyMs": 82.4,
-    "warm3PageTotalMs": 263,
+    "warmTinyMs": 283.3,
+    "warmFormMs": 319.5,
+    "warmHeavyMs": 394,
+    "warm3PageTotalMs": 996.8,
     "chromeCount": 0,
     "chromePwsMB": 0,
-    "daemonPwsMB": 0,
-    "totalPwsMB": 0,
-    "totalWsMB": 0
+    "daemonPwsMB": 19.04,
+    "totalPwsMB": 19.04,
+    "totalWsMB": 60.04
   },
   "vault": {
-    "import3LoginsMs": 116.6,
-    "cliLookupMs": 1327.9
+    "import3LoginsMs": 49.9,
+    "cliLookupMs": 442.2
   },
   "comparison": {
     "coldStartBeforeMs": 3877.3,
-    "coldStartAfterMs": 2009.8,
-    "coldStartSpeedup": 1.9,
+    "coldStartAfterMs": 845.9,
+    "coldStartSpeedup": 4.6,
     "pageTinyBeforeMs": 240.6,
-    "pageTinyAfterMs": 96.2,
-    "pageTinySpeedup": 2.5,
+    "pageTinyAfterMs": 283.3,
+    "pageTinySpeedup": 0.8,
     "totalRamBeforePwsMB": 178.07,
-    "totalRamAfterPwsMB": 0,
-    "ramReduction": 178.1,
+    "totalRamAfterPwsMB": 19.04,
+    "ramReduction": 9.4,
     "chromeRamBeforePwsMB": 120.87,
     "chromeRamAfterPwsMB": 0
   }
