@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { REPO_HOME } from './paths.js';
 import { VALUE_FLAGS as SPEC_VALUE_FLAGS, SPEC_HASH } from './spec.js';
 
+// Set only in an installed copy (scripts/package.mjs): a checkout keeps the same version from edit to edit.
+const VERSION = (() => { try { const p = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')); return p.packaged ? p.version : null; } catch { return null; } })();
 export const DAEMON = path.join(path.dirname(fileURLToPath(import.meta.url)), 'daemon.js');
 // Flags that take a value, from spec/*.json (valueFlags). Must stay in sync with VALUE_FLAGS in client/src/main.rs.
 // A value flag only consumes the next word if that word is not itself a --flag,
@@ -168,7 +170,8 @@ export async function healthy(st) {
   let info;
   try { info = JSON.parse(text); } catch { return false; }
   if (!info || info.ok === false) return false;
-  if (SPEC_HASH && info.spec_hash && info.spec_hash !== SPEC_HASH && info.idle === true) {
+  // VERSION: an update put a new version in place while this one kept running.
+  if (((SPEC_HASH && info.spec_hash && info.spec_hash !== SPEC_HASH) || (VERSION && info.version !== VERSION)) && info.idle === true) {
     await send(st, [{ cmd: 'stop', args: [], flags: {} }]).catch(() => {});
     if (st.pid != null) {
       for (let i = 0; i < 20 && pidAlive(st.pid); i++) await sleep(25);

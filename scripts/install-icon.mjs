@@ -60,7 +60,7 @@ for (const base of profileRoots) {
 }
 
 if (process.platform === 'win32') {
-  const surfExe = fs.existsSync(path.join(os.homedir(), '.local', 'bin', 'surf.exe'))
+  const surfExe = process.env.SURF_EXE ? process.env.SURF_EXE : fs.existsSync(path.join(os.homedir(), '.local', 'bin', 'surf.exe'))
     ? path.join(os.homedir(), '.local', 'bin', 'surf.exe')
     : path.join(ROOT, 'bin', 'surf.exe');
   const desktopLnk = path.join(os.homedir(), 'Desktop', 'Surf.lnk');

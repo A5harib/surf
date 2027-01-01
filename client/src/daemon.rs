@@ -2,7 +2,7 @@
 
 use crate::gen;
 use crate::ipc::{self, State};
-use crate::paths::{daemon_script, node, spec_dir, Res};
+use crate::paths::{daemon_script, installed_version, node, spec_dir, Res};
 use crate::spec;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
@@ -89,6 +89,12 @@ impl Daemon {
     /// A daemon that loaded a different spec than the one on disk runs old code. If it is idle,
     /// stop it so the next call starts a fresh one. Returns true when it was stopped.
     fn restart_if_stale(&self, st: &State) -> bool {
+        // An update put a new version in place while this one kept running.
+        if let Some(ours) = installed_version() {
+            return st.version.as_deref() != Some(ours)
+                && ipc::health(st).is_some_and(|h| h.idle == Some(true))
+                && self.stop(st, Duration::from_secs(5));
+        }
         // Fast path: same spec as this exe, no disk read. Otherwise the disk decides: if only this
         // exe is stale, a restart would not help and would repeat on every call.
         let Some(theirs) = st.spec_hash.as_deref() else { return false };

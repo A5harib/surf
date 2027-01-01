@@ -47,6 +47,7 @@ if (WIN) {
   const ps = (script) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
   if (haveExe && onPathNow) {
     fs.copyFileSync(exe, path.join(binDir, 'surf.exe'));
+    fs.rmSync(path.join(binDir, 'surf.app'), { force: true }); // it pointed this copy at the one-file install
     // The client finds the daemon at <exe dir>/../src. Without it, the copy falls back to the folder
     // it was compiled in (another machine's path for the committed build). A junction <binDir>/../src
     // -> this checkout's src works at once in every shell. SURF_DAEMON is the fallback, but only

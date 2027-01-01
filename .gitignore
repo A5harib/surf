@@ -1,5 +1,6 @@
 node_modules/
 client/target/
+dist/
 *.log
 .claude/worktrees/
 test/stealth/out/

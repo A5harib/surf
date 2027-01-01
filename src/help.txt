@@ -107,6 +107,9 @@ REMOTE MODE (the person away from this computer)
   surf remote status|unpair    show pairing, tunnel and autostart state / revoke and forget this computer
   surf remote autostart on|off start the connector at login (per-user, no admin)
 
+UPDATES
+  surf update                  install the newest surf release; profiles and logins are not touched
+
 SEVERAL AGENTS ON ONE PROFILE
   Give each agent its own name: SURF_AGENT=research (or --agent research on any command).
   Each name gets its own tabs and current tab, so agents never switch each other's page;

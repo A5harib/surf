@@ -7,6 +7,7 @@
     { "name": "profile", "aliases": ["profiles"], "capability": "admin", "usage": "surf profile [list] | use <name> | new <name> [--from <name>] | rename <a> <b> | rm <name> --yes | path [name]", "summary": "Chrome-style profiles, each its own browser and logins", "local": true },
     { "name": "mcp", "aliases": [], "capability": "admin", "usage": "surf mcp", "summary": "MCP server over stdio", "local": true },
     { "name": "setup", "aliases": [], "capability": "admin", "usage": "surf setup", "summary": "write surf instructions into every installed agent's global config", "local": true },
+    { "name": "update", "aliases": [], "capability": "admin", "usage": "surf update", "summary": "install the newest surf release", "local": true },
     { "name": "do", "aliases": [], "capability": "admin", "usage": "surf do \"<task>\" [--agent claude|gemini|codex|opencode]", "summary": "hand a task to an installed agent CLI", "local": true }
   ]
 }

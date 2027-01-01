@@ -1,18 +1,15 @@
 # Set up surf on a new machine
 
-The profiles live in this repo under `home/`. Cloning gets you the `a5harib`
-profile's history, settings and extensions. Logins come across two ways,
-because Chrome locks saved cookies and passwords to the Windows account that
-wrote them, so the committed copies will not decrypt on a new PC.
+Surf is one file with everything in it (its code, Node, the Bitwarden tool). No git, no Node, no npm.
 
-## 1. Clone and install
+## 1. Install
 
-```
-git clone https://github.com/A5harib/surf.git "$HOME/Desktop/html/cli"
-cd "$HOME/Desktop/html/cli" && node scripts/install.js
-```
+Download `surf-win32-x64.exe` from https://github.com/A5harib/surf/releases/latest and run it. It puts surf in
+`%LOCALAPPDATA%\Programs\Surf` and on your PATH. Running it over an older install, also one from a git checkout,
+switches that computer to the file; profiles and logins stay where they are. `surf update` gets newer releases.
 
-`surf profile` should now list `a5harib` and the rest.
+To make that file: `node scripts/package.mjs` (needs Rust). `--publish` also releases it. Deploy the site first when
+both changed. A checkout is only for working on surf: `node scripts/install.js` points the `surf` command at it.
 
 ## Your logins from your other computers
 

@@ -6,6 +6,7 @@ mod daemon;
 mod doctor;
 mod ipc;
 mod mcp;
+mod package;
 mod paths;
 mod profiles;
 mod sha256;
@@ -27,7 +28,7 @@ use std::process::Command;
 use std::time::Duration;
 
 /// Commands the client runs itself, before any daemon is involved.
-const CLIENT_LOCAL: &[&str] = &["mcp", "setup", "do", "profile", "profiles", "doctor", "remote"];
+const CLIENT_LOCAL: &[&str] = &["mcp", "setup", "do", "profile", "profiles", "doctor", "remote", "update"];
 
 // ---------- output ----------
 
@@ -145,6 +146,9 @@ fn force_stop(d: &Daemon) -> String {
 
 fn run() -> Res<i32> {
     let argv: Vec<String> = env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(p) = env::current_exe().ok().and_then(|exe| package::find(&exe)) {
+        return package::install(&p, &paths::install_root(), &argv);
+    }
     let parsed = parse_pos(&argv);
     // Everything after the command word, by its real argv index (`surf --profile mcp mcp` included).
     let rest: Vec<String> = parsed.pos.first().map(|&i| argv[i + 1..].to_vec()).unwrap_or_default();
@@ -203,6 +207,7 @@ fn run() -> Res<i32> {
                 Ok(if r.problems > 0 { 1 } else { 0 })
             }
             "remote" => run_node("remote.js", &[], &rest),
+            "update" => run_node("update.js", &[], &rest),
             _ => run_node("agents.js", &[cmd.as_str()], &rest), // setup, do
         };
     }

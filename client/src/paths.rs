@@ -169,7 +169,50 @@ pub fn daemon_script() -> PathBuf {
     clean(locate_daemon())
 }
 
+/// Where the one-file installer puts surf (src/package.rs). Not the data: profiles stay in base_dir().
+pub fn install_root() -> PathBuf {
+    if let Some(d) = env_nonempty("SURF_APP_ROOT") {
+        return PathBuf::from(d);
+    }
+    if cfg!(windows) {
+        if let Some(local) = env_nonempty("LOCALAPPDATA") {
+            return PathBuf::from(local).join("Programs").join("Surf");
+        }
+    }
+    let home = env_nonempty(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_else(|| ".".into());
+    PathBuf::from(home).join(".local").join("share").join("surf-app")
+}
+
+/// The installed app this exe belongs to: <root>/app/<version>, with root one folder up, or named in surf.app
+/// next to a copy that lives elsewhere on PATH. None in a checkout.
+pub fn installed_app() -> Option<&'static PathBuf> {
+    static APP: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    APP.get_or_init(|| {
+        let exe = env::current_exe().ok()?;
+        let root = match fs::read_to_string(exe.with_extension("app")) {
+            Ok(r) => PathBuf::from(r.trim()),
+            Err(_) => exe.parent()?.parent()?.to_path_buf(),
+        };
+        let version = fs::read_to_string(root.join("current")).ok()?;
+        let app = root.join("app").join(version.trim());
+        app.join("src").join("daemon.js").exists().then_some(app)
+    })
+    .as_ref()
+}
+
+pub fn installed_version() -> Option<&'static str> {
+    installed_app()?.file_name()?.to_str()
+}
+
+pub fn installed_node(app: &Path) -> PathBuf {
+    app.join(if cfg!(windows) { "node.exe" } else { "node" })
+}
+
 fn locate_daemon() -> PathBuf {
+    // First, so a SURF_DAEMON left by an older install cannot send this one back to a git checkout.
+    if let Some(app) = installed_app() {
+        return app.join("src").join("daemon.js");
+    }
     if let Some(p) = env::var_os("SURF_DAEMON").filter(|p| !p.is_empty()) {
         return p.into();
     }
@@ -189,7 +232,7 @@ pub fn help_text() -> Vec<u8> {
 }
 
 pub fn node() -> std::ffi::OsString {
-    env::var_os("SURF_NODE").filter(|n| !n.is_empty()).unwrap_or_else(|| "node".into())
+    env::var_os("SURF_NODE").filter(|n| !n.is_empty()).unwrap_or_else(|| installed_app().map_or_else(|| "node".into(), |a| installed_node(a).into()))
 }
 
 #[cfg(test)]

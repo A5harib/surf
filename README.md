@@ -4,7 +4,9 @@ surf gives an AI agent a persistent Chrome that stays logged in. A background da
 
 ## Install
 
-Requires Node 20 or newer and Google Chrome (or Chromium). Set `SURF_CHROME` to the binary path if surf cannot find it.
+Download the one file for your computer from https://github.com/A5harib/surf/releases/latest and run it. Everything is inside; `surf update` gets the next version. It needs Google Chrome (or Chromium).
+
+From source: Node 20 or newer. Set `SURF_CHROME` to the binary path if surf cannot find it.
 
 ```sh
 git clone <repo-url> surf && cd surf   # TODO: confirm repo URL or npm package name

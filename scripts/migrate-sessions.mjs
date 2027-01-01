@@ -1,3 +1,4 @@
+// Already run on 2027-01-01, do not run again: on a tie joinSites now keeps its first argument, the older row here.
 // One time: merge the rows of the old per-profile and per-device store into this computer's Google account.
 // The old rows are only read. Needs SURF_SYNC_SUPABASE_URL, _KEY and _PASSPHRASE of the old store in the environment:
 //   doppler run -p html -c dev_surf -- node scripts/migrate-sessions.mjs [--write]

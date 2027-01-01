@@ -5,3 +5,4 @@
 - [surf usage lessons](surf-usage-lessons.md) — measured fastest techniques: batch, one tab, snap --max, eval lines, scaled shots
 - [Use a5harib profile](use-a5harib-profile.md) — user, 2026-10-28: every surf task runs on the a5harib profile
 - [Google login stays per computer](google-login-stays-per-computer.md): copying it got the original signed out
+- [Surf is one file](surf-is-one-file.md): installs and updates come from one binary, never from git

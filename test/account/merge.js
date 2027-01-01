@@ -60,6 +60,14 @@ test('first join, signed in on both sides: the login used last', () => {
   ok(names(go(null, I([r('mine', 90)]), I([r('acct', 30)])).merged) === 'reddit_session=mine');
   ok(names(go(null, I([r('mine', 30)]), I([r('acct', 90)])).merged) === 'reddit_session=acct');
 });
+test('first join, the same login on both sides: this computer, unless the account used it later', () => {
+  const s = (v, days) => ck('app.x.com', 'session', v, { expires: NOW + days * 86400 }), id = ck('app.x.com', 'device', 'same', { expires: NOW + 10 * 86400 });
+  const extra = ck('app.x.com', 'more', 'acct', { expires: NOW + 5 * 86400 });
+  ok(names(go(null, I([id, s('mine', 30)]), I([id, s('acct', 30), extra])).merged) === 'device=same,session=mine');
+  ok(names(go(null, I([id, s('mine', 30)]), I([id, s('acct', 60)])).merged) === 'device=same,session=acct');
+  const r = (v) => ck('.reddit.com', 'reddit_session', v);
+  ok(names(go(null, I([r('mine')]), I([r('acct')])).merged) === 'reddit_session=mine');
+});
 test('a Google login is neither sent, taken nor removed', () => {
   const g = (v) => ck('.google.com', 'SID', v), y = ck('.youtube.com', 'SID', 'y'), pk = ck('.google.com.pk', 'SID', 'p'), via = ck('app.notgoogle.com', 's', 'via');
   let r = go(I([S]), I([S, g('here'), y, pk, via]), I([S])); ok(names(r.merged) === 's=1,s=via' && r.push, names(r.merged));
