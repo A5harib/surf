@@ -615,7 +615,7 @@ function drawLogins(sites) {
   document.getElementById('logins').replaceChildren(...shown.map((site) => {
     const li = el('li'), name = el('span', 'name'), from = el('small');
     let pick = () => site.as[0];
-    const label = () => { const a = pick(); from.textContent = a.by ? 'First signed in on ' + a.by + (a.at ? ', ' + day(a.at) : '') : ''; };
+    const label = () => { const a = pick(); from.textContent = a.by ? 'First signed in on ' + a.by + (a.at ? ', ' + day(a.at) : '') : site.here ? 'Stays on this computer' : ''; };
     name.append(el('b', '', site.name), from);
     li.append(name);
     if (site.as.length > 1) {

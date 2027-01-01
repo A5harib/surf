@@ -23,6 +23,9 @@ address, and an agent can finish it in surf's own browser. Run `surf remote conn
 
 - `surf sync` says whether this computer is up to date, `surf sync list` lists the sites and where each login came from.
 - A window opened with `surf show` is saved when it closes; until then other computers do not see what happened in it.
+- Google's own login (Gmail, YouTube, Drive) stays on the computer where you signed in: sign in to Google once on each.
+  A copied one was refused on the second computer and then ended on the first. Sites you entered with "Sign in with
+  Google" do travel.
 - Logins a site keeps in IndexedDB do not travel. Some sites tie a login to one computer and ask again.
 - No database key is on any computer: each has its own device key, which you can revoke on the website.
 

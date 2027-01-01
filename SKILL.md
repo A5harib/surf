@@ -93,7 +93,7 @@ When your browsing task is finished, run `surf done` (with the same `--profile` 
 Each profile is a separate Chrome with its own logins, policies (`profile.json`), and daemon. `surf profile` lists them.
 Use `--profile <name>` on a command, or place a `.surf` file (`profile=<name>`) in a project directory so every command there uses the right profile automatically. Do not run `surf profile use` unless the user asks.
 
-Once the user links a computer to their Google account (`surf remote connect`), all their computers are one browser: logins, logouts and window tabs sync by themselves. `surf sync` shows the state, `surf sync push` syncs now, `surf sync list` lists signed-in sites. If a result carries a `note: setup not finished` or `ASK THE USER NOW`, tell the user what is missing and offer to open it. Without that link, `surf sync` can use your own store (`SURF_SYNC_*` or `sync.json`).
+Once the user links a computer to their Google account (`surf remote connect`), all their computers are one browser: logins, logouts and window tabs sync by themselves. Google's own login (Gmail, YouTube) is the exception: it is per computer. `surf sync` shows the state, `surf sync push` syncs now, `surf sync list` lists signed-in sites. If a result carries a `note: setup not finished` or `ASK THE USER NOW`, tell the user what is missing and offer to open it. Without that link, `surf sync` can use your own store (`SURF_SYNC_*` or `sync.json`).
 
 ## Extensions
 

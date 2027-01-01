@@ -60,6 +60,13 @@ test('first join, signed in on both sides: the login used last', () => {
   ok(names(go(null, I([r('mine', 90)]), I([r('acct', 30)])).merged) === 'reddit_session=mine');
   ok(names(go(null, I([r('mine', 30)]), I([r('acct', 90)])).merged) === 'reddit_session=acct');
 });
+test('a Google login is neither sent, taken nor removed', () => {
+  const g = (v) => ck('.google.com', 'SID', v), y = ck('.youtube.com', 'SID', 'y'), pk = ck('.google.com.pk', 'SID', 'p'), via = ck('app.notgoogle.com', 's', 'via');
+  let r = go(I([S]), I([S, g('here'), y, pk, via]), I([S])); ok(names(r.merged) === 's=1,s=via' && r.push, names(r.merged));
+  ok(!diff(I([S, g('here')]), go(I([S]), I([S, g('here')]), I([S, g('there')])).merged).set.length);
+  ok(!diff(I([S, g('here')]), go(I([S]), I([S, g('here')]), I([S])).merged).remove.length);
+  ok(!I([], { 'https://mail.google.com': { k: 'v' } }).size);
+});
 test('round trip and site names', () => {
   const x = I([S, T], { 'https://a.com': { k: 'v' } }); ok(names(toItems(fromItems(x))) === names(x));
   ok(siteOf('.www.bbc.co.uk') === 'bbc.co.uk' && siteOf('mail.google.com') === 'google.com' && siteOf('127.0.0.1') === '127.0.0.1');

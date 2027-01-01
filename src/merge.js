@@ -19,16 +19,22 @@ export function siteOf(host) {
   const p = h.split('.');
   return p.slice(p.at(-1).length === 2 && SECOND.test(p.at(-2)) ? -3 : -2).join('.');
 }
+// Google's own login (Gmail, YouTube, Drive) stays on the computer that made it. Copied to a second computer it was
+// refused there and then ended on the first one too (2027-01-01). Sites entered with "Sign in with Google" hold
+// their own login and travel like any other.
+export const staysHere = (site) => /^(google|youtube)\.[a-z.]+$/.test(site);
+export const travels = (c) => !staysHere(siteOf(c.domain));
+
 const hostOf = (origin) => { try { return new URL(origin).hostname; } catch { return origin; } };
 
 // { cookies, origins } -> Map(id -> { v, kind, site, origin?, exp, cookie | key + value })
 export function toItems({ cookies = [], origins = {} } = {}, nowSec = Date.now() / 1000) {
   const m = new Map();
   for (const c of cookies) {
-    if (c.expires && c.expires < nowSec) continue;
+    if ((c.expires && c.expires < nowSec) || !travels(c)) continue;
     m.set(cookieId(c), { v: cookieValue(c), kind: 'c', site: siteOf(c.domain), exp: c.expires || 0, cookie: c });
   }
-  for (const [o, kv] of Object.entries(origins)) for (const [k, value] of Object.entries(kv || {})) m.set(lsId(o, k), { v: value, kind: 'l', site: siteOf(hostOf(o)), origin: o, exp: 0, key: k, value });
+  for (const [o, kv] of Object.entries(origins)) if (!staysHere(siteOf(hostOf(o)))) for (const [k, value] of Object.entries(kv || {})) m.set(lsId(o, k), { v: value, kind: 'l', site: siteOf(hostOf(o)), origin: o, exp: 0, key: k, value });
   return m;
 }
 export function fromItems(items) {

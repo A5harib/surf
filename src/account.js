@@ -14,7 +14,7 @@ import { readPairing } from './remote/config.js';
 import { apiKey, requestSig } from './remote/sign.js';
 import { saveCookieCache } from './engine-http.js';
 import { signedInSites } from './sites.js';
-import { toItems, fromItems, makeBase, originHash, merge, diff } from './merge.js';
+import { toItems, fromItems, travels, makeBase, originHash, merge, diff } from './merge.js';
 import { baseOf, profileOf, cleanCookie, webOrigin, rootOf, withTimeout, cdpSend, injectCookies, onBlankOrigins, READ_LS, WRITE_LS, MAX_VALUE, MAX_ORIGIN, readJSON, writeJSON, seal, open, pack, unpack } from './sync.js';
 
 const MAX_PAYLOAD = 4_000_000;
@@ -62,15 +62,17 @@ export async function account(pair) {
 async function fetchRow(pair, acc, profile, rev) {
   const r = await call(pair, 'session/get', { profile, known: rev || undefined });
   if (r.unchanged || !r.rev) return r;
-  return { ...r, snap: open(unpack(r.payload), acc.key), payload: undefined };
+  const snap = open(unpack(r.payload), acc.key), cookies = (snap.cookies || []).filter(travels);
+  // Saved before Google logins stayed put: the next sync takes them out of the account's copy.
+  return { ...r, snap: { ...snap, cookies }, trim: cookies.length !== (snap.cookies || []).length, payload: undefined };
 }
 
 // Site names and addresses per saved profile, so the home page does not download every profile each time.
 function noteSites(home, acc, profile, rev, snap) {
   const f = sitesFile(home), c = readJSON(f);
-  const all = c?.account === acc.account ? c.profiles : {};
+  const all = c?.v === 2 && c.account === acc.account ? c.profiles : {};
   all[profile] = { rev, sites: signedInSites(snap.cookies || []).map((s) => ({ ...s, ...(snap.from?.[s.name] || {}) })) };
-  try { writeJSON(f, { account: acc.account, profiles: all }); } catch {}
+  try { writeJSON(f, { v: 2, account: acc.account, profiles: all }); } catch {}
   return all[profile].sites;
 }
 
@@ -81,7 +83,7 @@ export async function accountView(home = HOME) {
   if (!pair) return { linked: false, profiles: [], sites: [] };
   const acc = await account(pair);
   const { sessions } = await call(pair, 'sessions');
-  const c = readJSON(sitesFile(home)), cache = c?.account === acc.account ? c.profiles : {};
+  const c = readJSON(sitesFile(home)), cache = c?.v === 2 && c.account === acc.account ? c.profiles : {};
   const lists = new Map();
   for (let i = 0; i < sessions.length; i += 4) {
     await Promise.all(sessions.slice(i, i + 4).map(async (s) => {
@@ -272,7 +274,7 @@ async function syncOnce(session, { home = HOME, when = 'manual' } = {}) {
       const out = { v: 1, ...fromItems(merged), tabs: tabs || row.snap?.tabs || [], from: {} };
       const tabsNew = !!tabs && JSON.stringify(tabs) !== JSON.stringify(row.snap?.tabs || []);
       for (const s of signedInSites(out.cookies)) out.from[s.name] = row.snap?.from?.[s.name] || { by: pair.name, at: Date.now() };
-      if (!m.push && !tabsNew) break;
+      if (!m.push && !tabsNew && !row.trim) break;
       if (tick && !loginChange(remote, merged) && Date.now() - mem.pushAt < QUIET_PUSH_MS) return { ok: true, skipped: true, reason: 'small change, waiting' };
       const payload = pack(seal(out, acc.key, profile)), rev = crypto.randomBytes(16).toString('hex');
       if (payload.length > MAX_PAYLOAD) throw new Error(`this profile's sessions are too big to save (${(payload.length / 1e6).toFixed(1)} MB of 4)`);
