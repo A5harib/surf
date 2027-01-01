@@ -49,10 +49,11 @@ function findChromeExportCsv() {
       .filter((f) => /^chrome.*passwords.*\.csv$/i.test(f) || /^passwords.*\.csv$/i.test(f))
       .map((f) => {
         const full = path.join(dl, f);
-        return { full, mtime: fs.statSync(full).mtimeMs };
+        const st = fs.statSync(full);
+        return { full, name: f, mtime: st.mtimeMs };
       })
       .sort((a, b) => b.mtime - a.mtime);
-    return files[0]?.full || null;
+    return files[0] || null;
   } catch {
     return null;
   }
@@ -257,6 +258,39 @@ function renderHtml(nonce) {
     cursor: pointer;
   }
   .meta-row button.link-btn:hover { color: var(--ink); }
+  .import-box {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .import-box code {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink);
+    background: var(--bg);
+    padding: 2px 5px;
+    border-radius: 4px;
+  }
+  .import-box .row-btns {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .import-box .row-btns button {
+    padding: 7px 11px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .import-box .row-btns button:hover { border-color: var(--ink); }
   .hidden { display: none; }
 </style>
 </head>
@@ -287,6 +321,13 @@ function renderHtml(nonce) {
       <span id="pill-engine">engine: auto</span>
       <button type="button" class="link-btn" id="btn-ready-import">Import Chrome passwords</button>
       <input id="ready-csv" type="file" accept=".csv,text/csv" hidden>
+    </div>
+    <div class="import-box hidden" id="import-box">
+      Open <code>chrome://password-manager/settings</code> in a new tab and click <strong>Export passwords</strong>. Come back to this tab and Surf will import the downloaded file into Bitwarden automatically.
+      <div class="row-btns">
+        <button type="button" id="btn-copy-chrome-url">Copy chrome:// link</button>
+        <button type="button" id="btn-pick-csv">Pick CSV file manually</button>
+      </div>
     </div>
     <div class="status" id="ready-status"></div>
   </section>
@@ -371,23 +412,84 @@ document.getElementById('btn-import-found').addEventListener('click', async () =
   }
 });
 
-document.getElementById('btn-ready-import').addEventListener('click', () => {
+let waitingForChromeExport = false;
+let baselineCsvMtime = 0;
+let autoImporting = false;
+
+async function checkAutoImport() {
+  if (!waitingForChromeExport || autoImporting) return;
+  try {
+    const s = await api('/setup/api/state');
+    if (s.chromeCsv && s.chromeCsv.mtime > baselineCsvMtime) {
+      autoImporting = true;
+      const st = document.getElementById('ready-status');
+      st.className = 'status';
+      st.textContent = 'Found ' + s.chromeCsv.name + ' in Downloads. Importing into Bitwarden...';
+      const res = await api('/setup/api/auto-import-chrome', { method: 'POST' });
+      baselineCsvMtime = s.chromeCsv.mtime;
+      waitingForChromeExport = false;
+      document.getElementById('import-box').classList.add('hidden');
+      st.className = 'status ok';
+      st.textContent = 'Imported ' + res.imported + ' logins (' + res.pushedTo1Password + ' synced to Bitwarden).';
+      await refresh();
+    }
+  } catch (e) {
+    const st = document.getElementById('ready-status');
+    st.className = 'status err';
+    st.textContent = e.message;
+  } finally {
+    autoImporting = false;
+  }
+}
+
+document.getElementById('btn-ready-import').addEventListener('click', async () => {
+  const box = document.getElementById('import-box');
+  const st = document.getElementById('ready-status');
+  const s = await api('/setup/api/state').catch(() => ({}));
+  // If a Chrome export is already sitting in Downloads from the last 10 minutes, import it right away.
+  if (s.chromeCsv && (Date.now() - s.chromeCsv.mtime) < 10 * 60 * 1000) {
+    waitingForChromeExport = true;
+    baselineCsvMtime = 0;
+    await checkAutoImport();
+    return;
+  }
+  baselineCsvMtime = s.chromeCsv ? s.chromeCsv.mtime : 0;
+  waitingForChromeExport = true;
+  box.classList.remove('hidden');
+  try { await navigator.clipboard.writeText('chrome://password-manager/settings'); st.className = 'status'; st.textContent = 'Copied chrome://password-manager/settings. Waiting for exported CSV in Downloads...'; } catch {
+    st.className = 'status'; st.textContent = 'Waiting for exported Chrome Passwords.csv in Downloads...';
+  }
+});
+
+document.getElementById('btn-copy-chrome-url').addEventListener('click', async () => {
+  const st = document.getElementById('ready-status');
+  try { await navigator.clipboard.writeText('chrome://password-manager/settings'); st.className = 'status ok'; st.textContent = 'Copied chrome://password-manager/settings'; } catch {}
+});
+
+document.getElementById('btn-pick-csv').addEventListener('click', () => {
   document.getElementById('ready-csv').click();
 });
+
+window.addEventListener('focus', () => { checkAutoImport(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAutoImport(); });
+setInterval(() => { if (waitingForChromeExport && !document.hidden) checkAutoImport(); }, 2500);
+
 document.getElementById('ready-csv').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];
   if (!file) return;
   const st = document.getElementById('ready-status');
   st.className = 'status';
-  st.textContent = 'Importing Chrome passwords...';
+  st.textContent = 'Importing Chrome passwords into Bitwarden...';
   try {
     const res = await api('/setup/api/import-chrome', {
       method: 'POST',
       headers: { 'content-type': 'text/plain; charset=utf-8' },
       body: await file.text(),
     });
+    waitingForChromeExport = false;
+    document.getElementById('import-box').classList.add('hidden');
     st.className = 'status ok';
-    st.textContent = 'Imported ' + res.imported + ' logins.';
+    st.textContent = 'Imported ' + res.imported + ' logins (' + res.pushedTo1Password + ' synced to Bitwarden).';
     await refresh();
   } catch (e) {
     st.className = 'status err';
@@ -456,12 +558,14 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
         vaultStatus(home),
         syncStatus({ home, offline: true }),
       ]);
+      const csv = findChromeExportCsv();
       json(res, 200, {
         ok: true,
         vault,
         sync,
         engine: getEngine(home).status(),
-        chromeCsvFound: !!findChromeExportCsv(),
+        chromeCsvFound: !!csv,
+        chromeCsv: csv ? { name: csv.name, mtime: csv.mtime } : null,
       });
       return true;
     }
@@ -474,8 +578,8 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
       const cfg = configureVault({ mode: 'bitwarden', email: resBw.email, bwSession: resBw.session }, home);
       let imported = 0;
       const csv = findChromeExportCsv();
-      if (csv) {
-        const imp = await importChromeCsv(csv, { home }).catch(() => null);
+      if (csv?.full) {
+        const imp = await importChromeCsv(csv.full, { home }).catch(() => null);
         if (imp?.imported) imported = imp.imported;
       }
       await getSyncPassphrase(home).catch(() => null);
@@ -495,8 +599,8 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
         }, home);
         let imported = 0;
         const csv = findChromeExportCsv();
-        if (csv) {
-          const imp = await importChromeCsv(csv, { home }).catch(() => null);
+        if (csv?.full) {
+          const imp = await importChromeCsv(csv.full, { home }).catch(() => null);
           if (imp?.imported) imported = imp.imported;
         }
         await getSyncPassphrase(home).catch(() => null);
@@ -515,36 +619,26 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
     // Legacy 1Password endpoint kept working too.
     if (pathname === '/setup/api/connect-1password' && req.method === 'POST') {
       const hasEnvToken = !!process.env.OP_SERVICE_ACCOUNT_TOKEN;
-      const cli = hasEnvToken ? { signedIn: false } : detect1PasswordCli();
-
-      if (hasEnvToken || cli.signedIn) {
-        const cfg = configureVault({
-          mode: hasEnvToken ? 'sdk' : 'cli',
-          email: cli.email || undefined,
-        }, home);
+      if (hasEnvToken) {
+        const cfg = configureVault({ mode: 'sdk' }, home);
         let imported = 0;
         const csv = findChromeExportCsv();
-        if (csv) {
-          const imp = await importChromeCsv(csv, { home }).catch(() => null);
+        if (csv?.full) {
+          const imp = await importChromeCsv(csv.full, { home }).catch(() => null);
           if (imp?.imported) imported = imp.imported;
         }
         await getSyncPassphrase(home).catch(() => null);
         json(res, 200, { ok: true, connected: true, mode: cfg.mode, email: cfg.email, imported });
         return true;
       }
-
-      json(res, 200, {
-        ok: true,
-        connected: false,
-        signInUrl: 'https://my.1password.com/signin',
-      });
+      json(res, 200, { ok: true, connected: false, signInUrl: 'https://my.1password.com/signin' });
       return true;
     }
 
     if (pathname === '/setup/api/auto-import-chrome' && req.method === 'POST') {
       const csv = findChromeExportCsv();
-      if (!csv) throw new Error('No Chrome Passwords.csv found in Downloads.');
-      const resImport = await importChromeCsv(csv, { home });
+      if (!csv?.full) throw new Error('No Chrome Passwords.csv found in Downloads.');
+      const resImport = await importChromeCsv(csv.full, { home });
       json(res, 200, resImport);
       return true;
     }

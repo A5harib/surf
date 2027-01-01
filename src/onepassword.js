@@ -513,9 +513,29 @@ export async function getSyncPassphrase(home = HOME) {
   return generated;
 }
 
+let bwCountCache = { at: 0, count: null };
+export function bwItemCount(bwSession = '') {
+  if (bwCountCache.count !== null && Date.now() - bwCountCache.at < 30000) return bwCountCache.count;
+  try {
+    const out = runBw(['list', 'items'], { bwSession, timeout: 10000 });
+    const list = JSON.parse(out || '[]');
+    const n = Array.isArray(list) ? list.filter((i) => i.type === 1).length : 0;
+    bwCountCache = { at: Date.now(), count: n };
+    return n;
+  } catch {
+    return null;
+  }
+}
+
 export async function vaultStatus(home = HOME) {
   const cfg = loadVaultConfig(home);
   const localItems = readLocalItems(home);
+  const bwInstalled = bwCliAvailable();
+  let items = localItems.length;
+  if (cfg.configured && cfg.mode === 'bitwarden' && bwInstalled && cfg.bwSession) {
+    const n = bwItemCount(cfg.bwSession);
+    if (n !== null) items = n;
+  }
   let sdkInstalled = false;
   try { await import('@1password/sdk'); sdkInstalled = true; } catch {}
   return {
@@ -525,10 +545,10 @@ export async function vaultStatus(home = HOME) {
     email: cfg.email || null,
     hasToken: cfg.hasToken,
     tokenEnv: cfg.tokenEnv,
-    bwCliInstalled: bwCliAvailable(),
+    bwCliInstalled: bwInstalled,
     sdkInstalled,
     opCliInstalled: opCliAvailable(),
-    items: localItems.length,
+    items,
     importedCount: cfg.importedCount,
     updatedAt: cfg.updatedAt,
   };
