@@ -264,8 +264,10 @@ function runBw(args, { bwSession = '', timeout = 8000 } = {}) {
 }
 
 export function bwCliAvailable() {
+  const bin = findBwBinary();
+  if (bin !== 'bw' && fs.existsSync(bin)) return true;
   try {
-    runBw(['--version'], { timeout: 3000 });
+    runBw(['--version'], { timeout: 6000 });
     return true;
   } catch {
     return false;
