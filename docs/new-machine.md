@@ -14,14 +14,17 @@ cd "$HOME/Desktop/html/cli" && node scripts/install.js
 
 `surf profile` should now list `a5harib` and the rest.
 
-## Saved logins from your other computers
+## Your logins from your other computers
 
-Open Surf from its icon. If this PC is signed in to Doppler, click "Save my sessions to my database" on the home page once.
-It then lists every device and the sites each one is signed in to (Instagram, YouTube, Gmail). "Open" opens that site, signed in,
-in its own window, and never changes a profile already on this PC. Sites Surf cannot be sure about are left off the list, but
-their cookies still come along when you open anything from the same profile. The list of known sites is HOME_SITES in `src/sites.js`.
-Each PC writes only its own rows (`<profile>@<hostname>`), and saves when a window closes or the daemon stops.
-From a terminal: `surf sync list`, `surf sync pull --from "<profile>@<hostname>"`.
+The installer opens the Surf website. Sign in with Google and press "Link this computer". Every login, profile and open
+tab from your other computers comes here, and from then on all of them are one browser: sign in or out on one and it
+happens on all of them. Then the Surf window opens for Bitwarden. No screen? `surf remote connect --no-open` prints the
+address, and an agent can finish it in surf's own browser. Run `surf remote connect` again any time; it does what is missing.
+
+- `surf sync` says whether this computer is up to date, `surf sync list` lists the sites and where each login came from.
+- A window opened with `surf show` is saved when it closes; until then other computers do not see what happened in it.
+- Logins a site keeps in IndexedDB do not travel. Some sites tie a login to one computer and ask again.
+- No database key is on any computer: each has its own device key, which you can revoke on the website.
 
 ## 2. Passwords, through Chrome Sync
 

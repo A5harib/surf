@@ -1,4 +1,5 @@
-- [Sessions means sites](show-sites-not-profiles.md) — user, 2027-01-01: list signed-in sites per device, not profile names
+- [One account, one browser](one-account-one-browser.md) — user, 2027-01-01: same logins on every PC, logouts too, no database token on PCs
+- [Sessions means sites](show-sites-not-profiles.md) — user, 2027-01-01: list signed-in sites, not profile names
 - [GitHub login](github-login.md) — user, 2026-10-22: GitHub uses saved username+password via Chrome autofill, never link Google
 - [surf advancements](surf-advancements.md) — what made surf fast and site-friendly, how each was found, measured effect
 - [surf usage lessons](surf-usage-lessons.md) — measured fastest techniques: batch, one tab, snap --max, eval lines, scaled shots

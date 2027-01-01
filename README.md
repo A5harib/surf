@@ -98,11 +98,15 @@ Tip: sign in to Chrome sync inside the `surf show` window. Your saved passwords 
 
 CAPTCHAs and two-factor prompts need a person. Use `surf show` for those too.
 
+## One browser on all your computers
+
+Run `surf remote connect`, sign in with Google and press "Link this computer". Do the same on your other computers. Logins, logouts and the tabs of your Surf window are then the same everywhere, encrypted, and each Google account only ever sees its own. Details and limits: [docs/new-machine.md](docs/new-machine.md).
+
 ## Remote mode: your browser on your phone
 
 Remote mode puts surf's browser on your phone. When an agent hits a sign-in wall or a CAPTCHA, your phone gets a notification. You tap it, get past the wall in a live view of the tab, and press Hand back. The agent carries on with the login saved.
 
-The site is https://surf-remote.vercel.app. Only the Google account on its allow list can sign in.
+The site is https://surf-remote.vercel.app. Sign in with Google: each account sees only its own computers.
 
 Pair the computer once:
 

@@ -18,7 +18,7 @@ The phone talks to the site over HTTPS for everything except the live picture. T
 
 ## Sign-in
 
-Google sign-in runs through the Clerk development instance a5-mcp already uses, so no Google Cloud setting changed. After Clerk confirms a verified Google email, the site checks it against `SURF_ALLOWED_EMAILS`, revokes the Clerk session and sets its own cookie `__Host-surf`: HMAC-sealed, 365 days with sliding refresh on `GET /v1/me` (refreshed whenever older than 24 hours), `SameSite=Lax`, HTTP only, Secure. Every request re-checks `SURF_ALLOWED_EMAILS`, and writes also require a matching Origin header.
+Google sign-in runs through the Clerk development instance a5-mcp already uses, so no Google Cloud setting changed. After Clerk confirms a verified Google email, the site checks it against `SURF_ALLOWED_EMAILS`, revokes the Clerk session and sets its own cookie `__Host-surf`: HMAC-sealed, 365 days with sliding refresh on `GET /v1/me` (refreshed whenever older than 24 hours), `SameSite=Lax`, HTTP only, Secure. `SURF_ALLOWED_EMAILS=*` lets every Google account in, each with its own computers and sessions. Every request re-checks `SURF_ALLOWED_EMAILS`, and writes also require a matching Origin header.
 
 ## Keys
 
@@ -66,3 +66,7 @@ Rows hang off an account, and members join accounts with a role. Today the allow
 
 - `node test/remote/run.js` runs a real daemon and Chrome against a fake signed site. It covers every refusal, token expiry and refresh, replay, lockout, input mapping and handback. 19 checks.
 - `doppler run -p html-2 -c prd_surf-remote -- node test/remote/e2e.mjs` runs the real flow against the deployed site through the public Funnel address, from a 390x844 touch browser. It pairs, gets a push, takes over, types, scrolls, pinches, hands back, stops, and probes the tunnel from outside. 25 checks. The last run is in `e2e-results.json`.
+
+## Saved sessions
+
+`site/lib/sessions.js` keeps one encrypted row per account and profile in Supabase (`SESSIONS_SUPABASE_URL`, `SESSIONS_SUPABASE_KEY`). Computers use the signed routes `device/account`, `device/sessions`, `device/session/get` and `device/session/put`; the account always comes from the device key. The key that decrypts an account's rows derives from `SURF_REMOTE_MASTER` and is handed to that account's computers, so whoever holds the master secret and the database can read the sessions. A save names the revision it was built on and is refused when another computer saved first. The merge is in `src/merge.js`, the client in `src/account.js`, tests in `test/account/`.
