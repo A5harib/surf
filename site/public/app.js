@@ -21,6 +21,29 @@ function renderNeeds(takeovers) {
     </div>`).join('') : '');
 }
 
+// A new computer opens this page as /#pair=CODE. Linking is one press, never automatic: a link someone sends you
+// must not be able to add their computer to your account.
+let linking = null; // { code, deviceId, name }
+function renderLink(devices = []) {
+  if (!linking) return;
+  const d = linking.deviceId && devices.find((x) => x.id === linking.deviceId);
+  const s = d?.status?.synced;
+  const done = (ok, t) => `<li class="${ok ? 'done' : ''}">${ok ? '✓' : '·'} ${t}</li>`;
+  setHtml($('link'), !linking.deviceId
+    ? `<h2>Link this computer</h2><div class="card"><div class="row"><span class="grow">Code <b>${esc(linking.code)}</b>. Link it to ${esc(me?.email)}?</span><button class="btn primary" id="linkbtn">Link this computer</button></div><div class="note" id="linknote">Only do this if Surf on your own computer just opened this page and shows the same code.</div></div>`
+    : `<h2>Setting up ${esc(linking.name)}</h2><div class="card"><ul class="steps">${done(true, 'Signed in')}${done(!!s, s ? `Sessions synced (${s.sites} signed-in site${s.sites === 1 ? '' : 's'})` : 'Syncing your sessions')}${done(!!s?.bitwarden, s?.bitwarden ? 'Passwords connected' : 'Passwords: sign in to Bitwarden in the Surf window on that computer')}</ul></div>`);
+  const b = $('linkbtn');
+  if (b) b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await api('pair/claim', { code: linking.code });
+      linking = { ...linking, deviceId: r.deviceId, name: r.name };
+      history.replaceState(null, '', '/');
+      renderLink(); load();
+    } catch (e) { b.disabled = false; $('linknote').textContent = e.message; $('linknote').className = 'note bad'; }
+  };
+}
+
 function renderProfile(d, p) {
   const tabs = (p.tabs || []).slice(0, 6);
   const agents = (p.agents || []).filter((a) => a.running || a.id);
@@ -92,6 +115,7 @@ async function load() {
     if (pressing) return;
     renderNeeds(t.takeovers);
     renderDevices(d.devices);
+    renderLink(d.devices);
     renderLog(t.takeovers);
   } catch (e) {
     if (e.status === 401) return showSignIn();
@@ -183,6 +207,8 @@ async function boot() {
     if (id === undefined) return;
     if (e.target.open) openMore.add(id); else openMore.delete(id);
   }, true);
+  const code = /^#pair=([A-Za-z0-9-]{8,9})$/.exec(location.hash)?.[1];
+  if (code) { linking = { code: code.toUpperCase() }; renderLink(); }
   if (location.hash === '#pair') { const pb = $('pairdetails'); if (pb) pb.open = true; $('pair').scrollIntoView(); $('code').focus(); }
   pushState().catch(() => {});
   await load();

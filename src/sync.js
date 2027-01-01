@@ -9,13 +9,6 @@
 //   pushSync(session, { profile, home, force }), pullSync(session, { profile, home, force })
 //   syncStatus({ profile, home }), configureSync({ home, ...settings })
 //
-// Two modes, set by "mode" in sync.json or SURF_SYNC_MODE:
-//   shared (default)  one row per profile name; every computer pushes to it and pulls from it, last one wins.
-//   device            one row per profile per computer, "<profile>@<host>". A computer only ever writes its own rows,
-//                     so no device overwrites another. Nothing is pulled on its own: the home page lists every
-//                     device's sessions (listSessions) and opens the one the person picks (pullFrom).
-//                     "@<host>" rows hold the encrypted device card: computer model and account email.
-//
 // Speed: the scrypt key is derived once per daemon and cached. A push exports (~3-5 ms), hashes, and stops
 // there when the hash matches the last push. A pull asks for the remote hash only (~80 bytes) and stops there
 // when it matches the last pull. Within SURF_SYNC_TTL seconds of the last check, autoPull does no I/O at all.
@@ -26,11 +19,8 @@ import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { HOME } from './paths.js';
 import { saveCookieCache } from './engine-http.js';
-import { loadVaultConfig } from './onepassword.js';
-import { signedInSites } from './sites.js';
 
 const VERSION = 1;
 const ALG = 'aes-256-gcm';
@@ -75,7 +65,7 @@ export function profileOf(home = HOME) {
   const h = path.resolve(home);
   return ['profiles', 'sessions'].includes(path.basename(path.dirname(h))) ? path.basename(h) : 'default';
 }
-export function baseOf(home) {
+function baseOf(home) {
   const h = path.resolve(home);
   return ['profiles', 'sessions'].includes(path.basename(path.dirname(h))) ? path.dirname(path.dirname(h)) : h;
 }
@@ -94,7 +84,6 @@ export function loadConfig(home = HOME) {
     dir: raw.dir,
     token: raw.token,
     passphrase: raw.passphrase,
-    mode: raw.mode,
     ttl: raw.ttl,
     name: fromBase ? undefined : raw.name,
   };
@@ -108,7 +97,6 @@ export function loadConfig(home = HOME) {
   if (e.SURF_SYNC_PASSPHRASE) c.passphrase = e.SURF_SYNC_PASSPHRASE;
   if (e.SURF_SYNC_TTL !== undefined && e.SURF_SYNC_TTL !== '') c.ttl = e.SURF_SYNC_TTL;
   if (e.SURF_SYNC_BACKEND) c.backend = e.SURF_SYNC_BACKEND;
-  c.mode = (e.SURF_SYNC_MODE || c.mode) === 'device' ? 'device' : 'shared';
 
   // file:// URLs are the local backend.
   if (c.url && /^file:/i.test(c.url) && (!c.backend || c.backend === 'local' || c.backend === 'file')) {
@@ -262,8 +250,6 @@ function hashOf(snap, passphrase, profile) {
 }
 
 const rootOf = (s) => (s && s.root) || s;
-// Surf's own home page carries a per-daemon key in its URL, so it means nothing anywhere else.
-export const isHomeUrl = (u) => /^http:\/\/127\.0\.0\.1:\d+\/setup\?/i.test(String(u));
 const webOrigin = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && x.hostname ? x.origin : null; } catch { return null; } };
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms).unref?.())]);
 
@@ -376,7 +362,7 @@ export async function exportSnapshot(session, home = HOME, known = []) {
   const sorted = {};
   for (const o of Object.keys(origins).sort()) sorted[o] = origins[o];
   const root = rootOf(session);
-  const openTabs = (root.pages?.() || []).filter((p) => !p.isClosed()).map((p) => p.url()).filter((u) => /^https?:\/\//i.test(u) && !isHomeUrl(u));
+  const openTabs = (root.pages?.() || []).filter((p) => !p.isClosed()).map((p) => p.url()).filter((u) => /^https?:\/\//i.test(u));
   saveCookieCache(clean, home);
   return { v: 1, cookies: clean, origins: sorted, ...(openTabs.length ? { tabs: [...new Set(openTabs)].slice(0, 12) } : {}) };
 }
@@ -458,7 +444,7 @@ function httpFail(what, r) {
   return new Error(`${what} failed: HTTP ${r.status}${msg ? ` (${msg})` : ''}.${hint}`);
 }
 
-const updatedBy = () => `surf@${deviceId()}`;
+const updatedBy = () => `surf@${os.hostname()}`;
 
 function supabaseBackend(c, name) {
   const root = `${String(c.url).replace(/\/+$/, '')}/rest/v1/${encodeURIComponent(c.table)}`;
@@ -488,19 +474,6 @@ function supabaseBackend(c, name) {
       if (r.status < 200 || r.status >= 300) throw httpFail('supabase upload', r);
       return { updatedAt };
     },
-    async list() {
-      const get = async (query) => {
-        const r = await request('GET', `${root}?${query}`, { headers: { ...auth, accept: 'application/json' } });
-        if (r.status < 200 || r.status >= 300) throw httpFail('supabase list', r);
-        return JSON.parse(r.body.toString('utf8') || '[]');
-      };
-      const [rows, cards] = await Promise.all([
-        get('select=profile_name,hash,cookie_count,updated_at,updated_by'),
-        get('profile_name=like.@*&select=profile_name,payload_b64'),
-      ]);
-      const payloads = new Map(cards.map((x) => [x.profile_name, x.payload_b64]));
-      return rows.map((x) => ({ key: x.profile_name, hash: x.hash, cookies: x.cookie_count, updatedAt: x.updated_at, updatedBy: x.updated_by, payload: payloads.get(x.profile_name) }));
-    },
   };
 }
 
@@ -525,17 +498,6 @@ function localBackend(c, name) {
       fs.renameSync(tmp, vault); // vault first, then meta: a reader never sees a hash without its payload
       writeJSON(meta, { profile_name: name, hash, cookie_count: cookies, origin_count: origins, updated_at: updatedAt, updated_by: updatedBy() });
       return { updatedAt };
-    },
-    async list() {
-      let files = [];
-      try { files = fs.readdirSync(c.dir).filter((f) => f.endsWith('.meta.json')); } catch {}
-      return files.map((f) => {
-        const key = f.slice(0, -'.meta.json'.length);
-        const m = readJSON(path.join(c.dir, f)) || {};
-        let payload;
-        if (key.startsWith('@')) { try { payload = fs.readFileSync(path.join(c.dir, `${key}.vault`), 'utf8'); } catch {} }
-        return { key, hash: m.hash, cookies: m.cookie_count, updatedAt: m.updated_at, updatedBy: m.updated_by, payload };
-      });
     },
   };
 }
@@ -579,15 +541,11 @@ function backendFor(c, name) {
 
 // ---- push / pull / status ------------------------------------------------------------------
 
-// This computer's name in row keys. SURF_SYNC_DEVICE lets a test act as two computers.
-export const deviceId = () => (process.env.SURF_SYNC_DEVICE || os.hostname()).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60);
-const rowName = (cfg, profile) => cfg.name || (cfg.mode === 'device' ? `${profile}@${deviceId()}` : profile);
-
 function setup(opts = {}) {
   const home = path.resolve(opts.home || HOME);
   const cfg = loadConfig(home);
   if (!cfg.configured) throw new Error(notConfigured(cfg));
-  const name = rowName(cfg, opts.profile || profileOf(home));
+  const name = cfg.name || opts.profile || profileOf(home);
   return { home, cfg, name, state: readSyncState(home, cfg.target), backend: backendFor(cfg, name) };
 }
 
@@ -613,31 +571,9 @@ export async function pushSync(session, opts = {}) {
   const t2 = performance.now();
   const res = await backend.put({ hash, payload, cookies, origins });
   const tUpload = since(t2);
-  if (cfg.mode === 'device') await putDeviceCard(home, cfg).catch(() => {}); // a nicer label, never worth failing a save
   const at = now();
   writeSyncState(home, { ...state, target: cfg.target, knownOrigins: Object.keys(snap.origins), lastPushedHash: hash, lastPulledHash: hash, lastPushAt: at, lastCheckAt: at, remoteUpdatedAt: res.updatedAt });
   return { ok: true, pushed: true, profile: name, backend: cfg.backend, hash, cookies, origins, bytes: payload.length, ms: since(t0), timings: { export: tExport, seal: tSeal, upload: tUpload } };
-}
-
-async function applySnapshot(session, snap, home, opts = {}) {
-  const ck = await injectCookies(session, snap.cookies || []);
-  saveCookieCache(snap.cookies || [], home);
-  const ls = await restoreStorage(session, snap.origins || {});
-  let restoredTabs = 0;
-  if (Array.isArray(snap.tabs) && snap.tabs.length && opts.restoreTabs !== false) {
-    const root = rootOf(session);
-    const live = (root.pages?.() || []).filter((p) => !p.isClosed());
-    const hasRealTabs = live.some((p) => /^https?:\/\//i.test(p.url()));
-    if (!hasRealTabs && root.context) {
-      for (let idx = 0; idx < snap.tabs.length; idx++) {
-        const u = snap.tabs[idx];
-        const p = idx === 0 && live[0] ? live[0] : await root.context.newPage();
-        await p.goto(u, { waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {});
-        restoredTabs++;
-      }
-    }
-  }
-  return { ck, ls, restoredTabs };
 }
 
 export async function pullSync(session, opts = {}) {
@@ -670,7 +606,23 @@ export async function pullSync(session, opts = {}) {
     await session.ensure();
   }
   const t3 = performance.now();
-  const { ck, ls, restoredTabs } = await applySnapshot(session, snap, home, opts);
+  const ck = await injectCookies(session, snap.cookies || []);
+  saveCookieCache(snap.cookies || [], home);
+  const ls = await restoreStorage(session, snap.origins || {});
+  let restoredTabs = 0;
+  if (Array.isArray(snap.tabs) && snap.tabs.length && opts.restoreTabs !== false) {
+    const root = rootOf(session);
+    const live = (root.pages?.() || []).filter((p) => !p.isClosed());
+    const hasRealTabs = live.some((p) => /^https?:\/\//i.test(p.url()));
+    if (!hasRealTabs && root.context) {
+      for (let idx = 0; idx < snap.tabs.length; idx++) {
+        const u = snap.tabs[idx];
+        const p = idx === 0 && live[0] ? live[0] : await root.context.newPage();
+        await p.goto(u, { waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {});
+        restoredTabs++;
+      }
+    }
+  }
   const tInject = since(t3);
   const at = now();
   const knownOrigins = [...new Set([...(state.knownOrigins || []), ...Object.keys(snap.origins || {})])].sort();
@@ -680,128 +632,11 @@ export async function pullSync(session, opts = {}) {
   return out;
 }
 
-// ---- every device's sessions -----------------------------------------------------------------
-
-// What a person calls this computer. Hostnames like DESKTOP-4F2K9 say nothing, the model name does.
-let model;
-function deviceModel() {
-  if (model !== undefined) return model;
-  model = '';
-  try {
-    if (process.platform === 'win32') {
-      const out = execFileSync('reg', ['query', 'HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS', '/v', 'SystemProductName'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
-      model = (/REG_SZ\s+(.+)/.exec(out)?.[1] || '').trim();
-    } else if (process.platform === 'darwin') model = execFileSync('sysctl', ['-n', 'hw.model'], { encoding: 'utf8', timeout: 3000 }).trim();
-  } catch {}
-  return model;
-}
-
-// Written only when something on it changed, so a normal save stays one request.
-const CARDS = new Map();
-async function putDeviceCard(home, cfg) {
-  const key = `@${deviceId()}`;
-  const account = loadVaultConfig(home).email || '';
-  const card = { v: 1, model: deviceModel(), platform: process.platform, ...(account ? { account } : {}) };
-  const hash = sha256(JSON.stringify(card)).toString('hex');
-  if (CARDS.get(cfg.target + key) === hash) return;
-  const backend = backendFor(cfg, key);
-  const cur = await backend.get();
-  if (cur?.payload) {
-    try {
-      const old = open(unpack(cur.payload), cfg.passphrase);
-      if (!card.account && old.account) card.account = old.account; // a profile with no Bitwarden keeps the email another one set
-      if (JSON.stringify(old) === JSON.stringify(card)) { CARDS.set(cfg.target + key, hash); return; }
-    } catch {}
-  }
-  await backend.put({ hash, payload: pack(seal(card, cfg.passphrase, key)), cookies: 0, origins: 0 });
-  CARDS.set(cfg.target + key, hash);
-}
-
-// Which sites each saved session is signed in to. That is inside the encrypted payload, so a row is downloaded and
-// opened once per save and the answer (site names and expiry, never a cookie) is kept in session-sites.json.
-async function sitesOf(rows, cfg, home) {
-  const file = path.join(baseOf(home), 'session-sites.json');
-  const old = readJSON(file) || {};
-  const next = {};
-  let changed = Object.keys(old).length !== rows.length;
-  const queue = [...rows];
-  await Promise.all(Array.from({ length: 4 }, async () => {
-    for (let r; (r = queue.shift());) {
-      if (old[r.key]?.hash === r.hash && old[r.key].v === SITES_V) { next[r.key] = old[r.key]; continue; }
-      changed = true;
-      try {
-        const row = await backendFor(cfg, r.key).get();
-        next[r.key] = { v: SITES_V, hash: row.hash, sites: signedInSites(open(unpack(row.payload), cfg.passphrase).cookies || []) };
-      } catch {} // another passphrase, or gone meanwhile: listed without sites, tried again next time
-    }
-  }));
-  if (changed) { try { writeJSON(file, next); } catch {} }
-  return (key) => (next[key]?.sites || []).filter((s) => s.until === null || s.until > now());
-}
-const SITES_V = 1; // raise when signedInSites learns a new site, so old answers are worked out again
-
-export async function listSessions(home = HOME) {
-  const cfg = loadConfig(home);
-  if (!cfg.configured) return { configured: false, thisDevice: deviceId(), devices: [] };
-  const backend = backendFor(cfg, '');
-  if (!backend.list) return { configured: true, thisDevice: deviceId(), devices: [] };
-  const devices = new Map();
-  const dev = (id) => {
-    if (!devices.has(id)) devices.set(id, { id, name: id, account: '', current: id === deviceId(), lastSaved: null, sessions: [] });
-    return devices.get(id);
-  };
-  const rows = await backend.list();
-  const sites = await sitesOf(rows.filter((r) => r.cookies && !r.key.startsWith('@')), cfg, home);
-  for (const r of rows) {
-    const at = r.key.indexOf('@');
-    const id = at >= 0 ? r.key.slice(at + 1) : String(r.updatedBy || '').replace(/^surf@/, '') || 'unknown';
-    if (at === 0) {
-      const d = dev(id);
-      try { const c = open(unpack(r.payload), cfg.passphrase); d.name = c.model || id; d.account = c.account || ''; } catch {}
-      continue;
-    }
-    if (!r.cookies) continue; // an empty browser has nothing to open
-    const d = dev(id);
-    const profile = at > 0 ? r.key.slice(0, at) : r.key;
-    const had = d.sessions.find((s) => s.profile === profile); // a computer that moved from shared to device mode has both
-    if (had && Date.parse(had.savedAt) >= Date.parse(r.updatedAt)) continue;
-    if (had) d.sessions.splice(d.sessions.indexOf(had), 1);
-    d.sessions.push({ key: r.key, profile, savedAt: r.updatedAt, sites: sites(r.key) });
-  }
-  const newest = (a, b) => Date.parse(b || 0) - Date.parse(a || 0);
-  for (const d of devices.values()) { d.sessions.sort((a, b) => newest(a.savedAt, b.savedAt)); d.lastSaved = d.sessions[0]?.savedAt || null; }
-  return { configured: true, thisDevice: deviceId(), devices: [...devices.values()].filter((d) => d.current || d.sessions.length).sort((a, b) => b.current - a.current || newest(a.lastSaved, b.lastSaved)) };
-}
-
-// Load one saved session, from any device, into this profile. Skipped when this profile already holds that exact save.
-export async function pullFrom(session, key, opts = {}) {
-  const t0 = performance.now();
-  const { home, cfg, state } = setup(opts);
-  const backend = backendFor(cfg, key);
-  if (!opts.force && state.source === key && state.sourceHash) {
-    const meta = await backend.meta();
-    if (meta?.hash === state.sourceHash) return { ok: true, skipped: true, reason: 'already up to date', from: key, ms: since(t0) };
-  }
-  const row = await backend.get();
-  if (!row?.payload) throw new Error(`no saved session called "${key}"`);
-  const snap = open(unpack(row.payload), cfg.passphrase);
-  if (!alive(session)) await session.ensure();
-  const { ck, ls, restoredTabs } = await applySnapshot(session, snap, home, opts);
-  const knownOrigins = [...new Set([...(state.knownOrigins || []), ...Object.keys(snap.origins || {})])].sort();
-  writeSyncState(home, { ...state, target: cfg.target, knownOrigins, source: key, sourceHash: row.hash, lastPullAt: now() });
-  return { ok: true, pulled: true, from: key, cookies: ck.set, origins: ls.origins, restoredTabs, ...(ck.failed.length ? { cookiesFailed: ck.failed } : {}), ms: since(t0) };
-}
-
-// Which saved session a local profile was opened from, if any.
-export const sourceOf = (home) => readJSON(statePath(home))?.source || null;
-
 export async function autoPull(session, profileName, home = HOME) {
   const t0 = performance.now();
   try {
     const cfg = loadConfig(home);
     if (!cfg.configured) return { ok: true, skipped: true, reason: 'unconfigured', ms: 0 };
-    // Another device's logins only arrive when the person opens them from the home page.
-    if (cfg.mode === 'device') return { ok: true, skipped: true, reason: 'device mode', ms: since(t0) };
     const st = readSyncState(home, cfg.target);
     if (cfg.ttl > 0 && st.lastCheckAt && now() - st.lastCheckAt < cfg.ttl * 1000) return { ok: true, skipped: true, reason: 'ttl', ms: since(t0) };
     return await pullSync(session, { profile: profileName, home });
@@ -829,13 +664,12 @@ export async function syncStatus(opts = {}) {
   const t0 = performance.now();
   const home = path.resolve(opts.home || HOME);
   const cfg = loadConfig(home);
-  const name = rowName(cfg, opts.profile || profileOf(home));
+  const name = cfg.name || opts.profile || profileOf(home);
   const st = readSyncState(home, cfg.target);
   const out = {
     configured: cfg.configured,
     profile: name,
     backend: cfg.backend || null,
-    mode: cfg.mode,
     target: cfg.backend === 'local' ? cfg.dir : cfg.backend === 'supabase' ? `${cfg.url} table ${cfg.table}` : cfg.url || null,
     config: cfg.file || (cfg.backend ? 'env' : null),
     key: cfg.backend === 'supabase' ? mask(cfg.key) : undefined,
@@ -865,7 +699,7 @@ export function configureSync(opts = {}) {
   const file = path.join(opts.scope === 'base' ? baseOf(home) : home, 'sync.json');
   const cur = readJSON(file) || {};
   const next = { ...cur };
-  for (const k of ['backend', 'url', 'key', 'table', 'dir', 'token', 'passphrase', 'ttl', 'name', 'mode']) {
+  for (const k of ['backend', 'url', 'key', 'table', 'dir', 'token', 'passphrase', 'ttl', 'name']) {
     if (opts[k] !== undefined && opts[k] !== true && opts[k] !== '') next[k] = k === 'ttl' ? Number(opts[k]) : String(opts[k]);
   }
   if (next.backend === 'file') next.backend = 'local';
@@ -882,3 +716,6 @@ export function configureSync(opts = {}) {
     ...(cfg.backend === 'supabase' ? { table: cfg.table, sql: 'docs/supabase-sync.sql creates the table' } : {}),
   };
 }
+
+// For src/account.js, which reads and writes the same browser state.
+export { baseOf, cleanCookie, partSite, webOrigin, rootOf, withTimeout, cdpSend, injectCookies, onBlankOrigins, READ_LS, WRITE_LS, MAX_VALUE, MAX_ORIGIN, readJSON, writeJSON };

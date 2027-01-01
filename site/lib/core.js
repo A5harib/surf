@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { ConvexHttpClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
 import webpush from 'web-push';
+import { accountKey } from './sessions.js';
 import { seal, unseal, deviceKey, apiKey, liveKey, sessionKey, requestSig, safeEqual, MAX_SKEW_MS } from './sign.js';
 
 const env = (n) => {
@@ -52,9 +53,10 @@ export const m = (name, args = {}) => db().mutation(anyApi.surf[name], { secret:
 // ---- sign-in cookie ---------------------------------------------------------
 const master = () => env('SURF_REMOTE_MASTER');
 
+// "*" in the list opens the site to everyone: each Google account gets its own computers and sessions.
 export function allowed(email) {
   const list = (process.env.SURF_ALLOWED_EMAILS || '').toLowerCase().split(/[\s,]+/).filter(Boolean);
-  return !!email && list.includes(String(email).toLowerCase());
+  return !!email && (list.includes('*') || list.includes(String(email).toLowerCase()));
 }
 
 export function sessionCookie(email) {
@@ -98,6 +100,7 @@ export async function requireDevice(req, path, body) {
   return d;
 }
 
+export const sessionsKey = (accountId) => accountKey(master(), accountId);
 export const newDeviceKey = (deviceId, keyVersion) => deviceKey(master(), deviceId, keyVersion);
 
 export function liveToken({ deviceId, keyVersion, email, profile, takeover, scope }) {

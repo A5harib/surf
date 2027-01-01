@@ -91,7 +91,11 @@ const baseHomeOf = (h) => {
 };
 const BASE_HOME = baseHomeOf(HOME);
 const hasPolicyFile = () => fs.existsSync(path.join(HOME, 'profile.json'));
-const hasSyncConfig = () => !!(
+// Linked to a Google account: this browser is the same one as on the person's other computers (src/account.js).
+// A store the person set up by hand in the environment wins.
+const ownStore = () => !!(process.env.SURF_SYNC_BACKEND || process.env.SURF_SYNC_SUPABASE_URL || process.env.SURF_SYNC_DIR || process.env.SURF_SYNC_URL);
+const isLinked = () => !ownStore() && !process.env.SURF_NO_ACCOUNT && fs.existsSync(path.join(BASE_HOME, 'remote.json'));
+const hasSyncConfig = () => isLinked() || !!(
   process.env.SURF_SYNC_BACKEND || process.env.SURF_SYNC_SUPABASE_URL || process.env.SURF_SYNC_DIR || process.env.SURF_SYNC_URL
   || fs.existsSync(path.join(HOME, 'sync.json'))
   || (BASE_HOME !== HOME && fs.existsSync(path.join(BASE_HOME, 'sync.json')))
@@ -131,6 +135,7 @@ let pipeReady = false;
 let down = null;
 let didAutoPull = false;
 let pushedOnClose = false;
+let personSaved = false; // `surf hide` already saved what that window did
 
 const guardedContexts = new WeakSet();
 // While remote mode is on, surf's own Chrome may not load the surf site or the tunnel. Its profile is signed in to
@@ -215,13 +220,39 @@ async function ensureContextHooks() {
   if (b && !watchedBrowsers.has(b)) {
     watchedBrowsers.add(b);
     b.on('disconnected', () => {
-      if (!session.closing && !down) recordCrash('cdp disconnected');
+      if (!session.closing && !down) { modCache.account?.then((a) => a.markCrashed?.()); recordCrash('cdp disconnected'); }
     });
   }
 }
 
+// Never throws: with no internet the browser still works, and the change goes out at the next sync.
+let accountErr = '';
+async function accountSync(when, timeoutMs = 30000) {
+  const { syncAccount } = await loadMod('account', './account.js');
+  const run = syncAccount(session, { home: HOME, when });
+  let timer;
+  try {
+    const r = await Promise.race([run, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`took over ${timeoutMs / 1000} s`)), timeoutMs); })]);
+    if (!r.skipped) console.log(stamp(), `sessions ${when}: ${r.saved ? 'saved, ' : ''}${r.changedHere} changed here, ${r.ms} ms`);
+    accountErr = '';
+    return r;
+  } catch (e) {
+    run.catch(() => {});
+    if (e.message !== accountErr) console.log(stamp(), `sessions ${when} failed:`, e.message);
+    if (e.message !== accountErr && /no longer linked/.test(e.message)) session.notice = e.message;
+    accountErr = e.message;
+    return null;
+  } finally { clearTimeout(timer); }
+}
+
 let pullPromise = null;
-async function safeAutoPull() {
+async function safeAutoPull(when = 'open') {
+  if (isLinked()) {
+    if (didAutoPull && when === 'open') return;
+    didAutoPull = true;
+    await (pullPromise = accountSync(when));
+    return;
+  }
   if (didAutoPull) return;
   if (!hasSyncConfig()) { didAutoPull = true; return; }
   const syncMod = await loadMod('sync', './sync.js');
@@ -245,8 +276,9 @@ async function safeAutoPull() {
   await pullPromise;
 }
 
-async function safeAutoPush({ timeoutMs = 15000, ensureIfNeeded = false } = {}) {
+async function safeAutoPush({ timeoutMs = 15000, ensureIfNeeded = false, when = 'stop' } = {}) {
   if (!hasSyncConfig()) return;
+  if (isLinked()) { await accountSync(when, when === 'window' ? 60000 : timeoutMs); return; }
   const syncMod = await loadMod('sync', './sync.js');
   if (!syncMod.autoPush) return;
   if (syncMod.isConfigured && !syncMod.isConfigured(HOME)) return;
@@ -403,6 +435,8 @@ async function execOne(c, s) {
     if (!didAutoPull && !SKIP_PULL_CMDS.has(c.cmd) && !SKIP_PULL_CMDS.has(canon)) {
       await safeAutoPull();
     }
+  } else if (canon === 'show' && isLinked()) {
+    if (!session.personActive()) await safeAutoPull('show');
   } else if (canon === 'show' && !didAutoPull && hasSyncConfig()) {
     const syncMod = await loadMod('sync', './sync.js');
     if (syncMod.isConfigured?.(HOME)) {
@@ -432,7 +466,8 @@ async function execOne(c, s) {
     out = await run(s, { cmd: c.cmd, args: c.args || [], flags: c.flags || {} });
   }
   await ensureContextHooks();
-  if ((canon === 'hide') && wasPerson) await safeAutoPush();
+  if (canon === 'show' && session.personActive()) personSeen();
+  if (canon === 'hide' && wasPerson) { personSaved = true; await safeAutoPush({ when: 'window' }); }
   return out;
 }
 
@@ -510,7 +545,7 @@ async function execAll(cmds, s = session, opts = {}) {
           results.push({ ok: true, out: `${closed ? `closed ${closed} tab${closed === 1 ? '' : 's'}, ` : ''}no other agents active: stopped headless browser`, ms });
           break;
         }
-        await safeAutoPush();
+        await safeAutoPush({ when: 'tick' });
         const ms = Date.now() - t0;
         emit('command', { agent: s.agent || '', cmd: c.cmd, ok: true, ms });
         results.push({ ok: true, out: `closed ${closed} tab${closed === 1 ? '' : 's'} (browser kept open: ${keepReason})`, ms });
@@ -748,6 +783,7 @@ if (earlyLaunch) {
 
 // Track person-mode window closing so we can trigger optional autoPush after `surf show` closes.
 let wasPerson = false;
+function personSeen() { wasPerson = true; } // a window open for less than one check still counts
 
 // Keep daemon.json honest (a racing client may unlink it just after we wrote it) and enforce idle shutdown.
 // Idle never fires while a visible window is open: that is a person using it.
@@ -755,10 +791,12 @@ const watchdogMs = idleMs > 0 && idleMs < 15000 ? Math.max(500, Math.floor(idleM
 setInterval(() => {
   if (down) return; // tearing down: do not resurrect daemon.json
   const personNow = session.personActive();
-  if (personNow) wasPerson = true;
+  if (personNow) personSeen();
   else if (wasPerson) {
     wasPerson = false;
-    Promise.resolve(session.personExit).catch(() => {}).then(() => safeAutoPush({ ensureIfNeeded: true }));
+    if (personSaved) { personSaved = false; return; }
+    lastActive = Date.now(); // stay up long enough to save
+    Promise.resolve(session.personExit).catch(() => {}).then(() => safeAutoPush({ ensureIfNeeded: true, when: 'window' }));
   }
   const st = readJSON(STATE);
   if (port && (!st || st.pid !== process.pid)) { try { writeState(); } catch {} }
@@ -768,3 +806,11 @@ setInterval(() => {
     shutdown();
   }
 }, watchdogMs).unref();
+
+// While the browser is up, a login or logout here reaches the other computers, and theirs reach this one.
+let ticking = false;
+setInterval(async () => {
+  if (ticking || down || wasPerson || !didAutoPull || !isLinked() || session.launching || session.personActive() || !session.alive()) return;
+  ticking = true;
+  try { await accountSync('tick'); } finally { ticking = false; }
+}, Number(process.env.SURF_ACCOUNT_TICK_MS) || 5000).unref();

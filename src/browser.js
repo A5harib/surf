@@ -30,6 +30,7 @@ import * as fedcm from './fedcm.js';
 import { extList, loadAll, soloState } from './extensions.js';
 import * as hints from './hints.js';
 import { TabLifecycle } from './tabs-lean.js';
+import { lastTabs } from './chrome-tabs.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WIN = process.platform === 'win32';
@@ -464,7 +465,7 @@ export class Session {
   #personGone() {
     clearInterval(this.personTimer);
     this.person = null;
-    this.personExit = waitUnlocked(8000);
+    this.personExit = waitUnlocked(8000).then((v) => { this.#adoptPersonTabs(); return v; });
     this.notice = 'The visible window was closed. Relaunched headless.';
     console.log(`[${new Date().toISOString()}] person Chrome exited`);
     this.#writePersistState(false);
@@ -487,8 +488,15 @@ export class Session {
       if (!await waitExit(p.pid, 10000)) { killTree(p.pid); await waitExit(p.pid, 3000); }
     }
     this.person = null;
-    this.personExit = waitUnlocked(8000);
+    this.personExit = waitUnlocked(8000).then((v) => { this.#adoptPersonTabs(); return v; });
     this.#writePersistState(false);
+  }
+
+  // Carry on with the tabs the person had when they closed the window, not the ones from before it opened.
+  #adoptPersonTabs() {
+    const urls = lastTabs(PROFILE, this.personOpened || 0);
+    this.personLast = urls; // launching deletes the file, src/account.js still wants the list
+    if (urls?.length) { this.tabs = urls; this.cur = urls.length - 1; this.#writePersistState(false); }
   }
 
   // surf show (for a human): leave CDP, open plain headed Chrome on the same profile with the same tabs.
@@ -515,6 +523,7 @@ export class Session {
       this.cur = Math.max(0, urlsNow.indexOf(curUrl));
     } else if (ps.length) { this.tabs = ps.map((p) => p.url()); this.cur = Math.max(0, ps.indexOf(this._cur)); }
     else if (!this.tabs.length) { const st = readChromeState(); if (st?.tabs?.length && !alive(st.pid)) { this.tabs = st.tabs; this.cur = st.cur || 0; } }
+    if (this.personTabs) { this.tabs = this.personTabs; this.cur = 0; this.personTabs = null; } // from another computer (src/account.js)
     await this.close(); // keeps this.tabs for the way back
     await this.personExit;
     this.personExit = null;
@@ -536,6 +545,7 @@ export class Session {
     await sleep(50);
     if (err) throw err;
     this.person = { pid: proc.pid, started: Date.now() };
+    this.personOpened = Date.now();
     this.#writePersistState(true);
     this.#personWatch();
     applyWindowIcon(proc.pid);

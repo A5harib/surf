@@ -1,14 +1,15 @@
 // The site's only function. vercel.json rewrites /v1/<route> here as ?r=<route>.
 //
 // Three kinds of caller:
-//   the signed-in person   (__Host-surf cookie, Google account on SURF_ALLOWED_EMAILS)
+//   the signed-in person   (__Host-surf cookie, Google account allowed by SURF_ALLOWED_EMAILS)
 //   a paired computer      (every call signed with its api key, see lib/sign.js)
 //   a computer that wants to pair (pair/start and pair/poll only, guarded by a one-time poll secret)
 import crypto from 'node:crypto';
 import {
   json, html, HttpError, readBody, parseJson, origin, clientIp, q, m, allowed, sessionCookie, clearCookie, sessionInfo,
-  SESSION_REFRESH_MS, requireSession, requireDevice, newDeviceKey, liveToken, LIVE_TTL, pairCode, normCode, sha256, vapidPublic, pushTo,
+  SESSION_REFRESH_MS, requireSession, requireDevice, sessionsKey, newDeviceKey, liveToken, LIVE_TTL, pairCode, normCode, sha256, vapidPublic, pushTo,
 } from '../lib/core.js';
+import { MAX_PAYLOAD, PROFILE_RE, listSessions, getSession, putSession, saveEmail, emailOf } from '../lib/sessions.js';
 import { googleReady, verifiedEmail, signInPage } from '../lib/google.js';
 
 const str = (v, n = 200) => (typeof v === 'string' ? v.slice(0, n) : '');
@@ -80,6 +81,8 @@ const routes = {
     if (!code) throw new HttpError(400, 'The code has 8 letters and digits, like ABCD-2345.');
     const r = await m('pairClaim', { email, code });
     if (r.error) throw new HttpError(400, r.error);
+    const me = await q('me', { email });
+    await saveEmail(me.account.id, email).catch((e) => console.error('email row', e?.message)); // only a label
     return json(200, r);
   },
 
@@ -113,6 +116,37 @@ const routes = {
     const body = await readBody(req, 4096);
     const d = await requireDevice(req, '/v1/device/unpair', body);
     return json(200, await m('deviceSelfRemove', { deviceId: d.deviceId }));
+  },
+
+  // ---- the shared browser ----
+  // Every computer on one Google account reads and writes the same rows. The account comes from the signature,
+  // never from the request, so a computer cannot name someone else's.
+  'POST device/account': async (req) => {
+    const body = await readBody(req, 4096);
+    const d = await requireDevice(req, '/v1/device/account', body);
+    return json(200, { key: sessionsKey(d.accountId), account: d.accountId, email: await emailOf(d.accountId).catch(() => null), name: d.name });
+  },
+  'POST device/sessions': async (req) => {
+    const body = await readBody(req, 4096);
+    const d = await requireDevice(req, '/v1/device/sessions', body);
+    return json(200, { sessions: await listSessions(d.accountId) });
+  },
+  'POST device/session/get': async (req) => {
+    const body = await readBody(req, 4096);
+    const d = await requireDevice(req, '/v1/device/session/get', body);
+    const b = parseJson(body);
+    if (!PROFILE_RE.test(b.profile)) throw new HttpError(400, 'bad profile name');
+    return json(200, await getSession(d.accountId, b.profile, str(b.known, 100)));
+  },
+  'POST device/session/put': async (req) => {
+    const body = await readBody(req, MAX_PAYLOAD + 4096);
+    const d = await requireDevice(req, '/v1/device/session/put', body);
+    const b = parseJson(body);
+    if (!PROFILE_RE.test(b.profile)) throw new HttpError(400, 'bad profile name');
+    if (typeof b.payload !== 'string' || !b.payload || !/^[a-f0-9]{32,64}$/.test(b.rev)) throw new HttpError(400, 'payload and rev');
+    const saved = await putSession(d.accountId, b.profile, { base: str(b.base, 100) || null, rev: b.rev, payload: b.payload, by: d.name, cookies: Number.isInteger(b.cookies) ? b.cookies : 0 });
+    if (!saved) throw new HttpError(409, 'another computer saved first');
+    return json(200, { ok: true });
   },
 
   // ---- live view ----
