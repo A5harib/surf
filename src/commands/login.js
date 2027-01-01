@@ -16,6 +16,8 @@ import { isoEval } from '../iso.js';
 import { cookieState } from '../sites.js';
 import { registry, BLOCKERS, sleep, race, shortUrl, oneLine } from './shared.js';
 import { LOOK, entryFor, ready, personActive, jar, captureQr, qrLine } from './auth.js';
+import { HOME } from '../paths.js';
+import { lookupCredential } from '../onepassword.js';
 import { scrub, readSecret } from './act.js';
 
 // In the page's main world, after a snapshot: the refs of the sign-in controls.
@@ -93,10 +95,33 @@ export async function loginFlow(s, site, f) {
   if (personActive(s)) return `${entry.site}: unknown (profile in use). Chrome is open for the person, who can sign in there directly.`;
   await ready(s);
   // Fail on a bad secret file now, before anything is typed into the page.
-  const secret = f['secret-file'] !== undefined ? readSecret(f['secret-file']) : null;
+  let secret = f['secret-file'] !== undefined ? readSecret(f['secret-file']) : null;
+  let email = f.email ? String(f.email) : '';
+  let otpCode = f.otp ? String(f.otp) : '';
+  let vaultSource = null;
+  let tempSecretFile = null;
+
+  // Seamless 1Password integration: if no explicit secret-file was given, check Surf's 1Password vault automatically.
+  if (secret === null) {
+    const cred = await lookupCredential(entry.site, HOME).catch(() => null);
+    if (cred) {
+      vaultSource = cred.source;
+      if (!email && cred.username) email = cred.username;
+      if (cred.password) {
+        secret = cred.password;
+        tempSecretFile = path.join(HOME, `.op-secret-${process.pid}-${Date.now()}.tmp`);
+        fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(tempSecretFile, cred.password, { mode: 0o600 });
+      }
+      if (!otpCode && cred.totp) otpCode = cred.totp;
+    }
+  }
+  const secretFilePath = f['secret-file'] !== undefined ? f['secret-file'] : tempSecretFile;
+  const cleanupTemp = () => { if (tempSecretFile) { try { fs.unlinkSync(tempSecretFile); } catch {} tempSecretFile = null; } };
+  try {
   const page = await s.page();
   const opened = await registry.open(s, [entry.login], {});
-  const head = `login ${entry.site}: ${String(opened).split('\n').slice(0, 2).join(' ')}`;
+  const head = `login ${entry.site}: ${String(opened).split('\n').slice(0, 2).join(' ')}${vaultSource ? ` [vault: ${vaultSource}]` : ''}`;
   const done = { id: false, pw: false, otp: false };
   const steps = [];
   let i = await inspect(s, page, entry);
@@ -111,11 +136,11 @@ export async function loginFlow(s, site, f) {
     }
     // 2. a one-time code
     if (i.refs.otp || i.look.otp) {
-      if (f.otp && !done.otp && i.refs.otp) {
+      if (otpCode && !done.otp && i.refs.otp) {
         done.otp = true;
-        await registry.fill(s, [i.refs.otp, String(f.otp)], {});
+        await registry.fill(s, [i.refs.otp, otpCode], {});
         await submit(s, i, i.refs.otp);
-        steps.push(`filled the code into ${i.refs.otp} and submitted`);
+        steps.push(`filled the code into ${i.refs.otp}${vaultSource && !f.otp ? ' from 1Password TOTP' : ''} and submitted`);
         i = await after(s, page, entry, i);
         continue;
       }
@@ -125,10 +150,10 @@ export async function loginFlow(s, site, f) {
     // 3. a password form (email and password together, or the password step of a two-step flow)
     if (i.refs.password) {
       if (secret !== null && !done.pw) {
-        if (i.refs.id && f.email && !done.id) { done.id = true; await registry.fill(s, [i.refs.id, String(f.email)], {}); steps.push(`filled the email into ${i.refs.id}`); }
+        if (i.refs.id && email && !done.id) { done.id = true; await registry.fill(s, [i.refs.id, email], {}); steps.push(`filled the email into ${i.refs.id}${vaultSource && !f.email ? ' from 1Password' : ''}`); }
         done.pw = true;
-        await registry.fill(s, [i.refs.password], { 'secret-file': f['secret-file'] });
-        steps.push(`filled the password into ${i.refs.password} from the secret file`);
+        await registry.fill(s, [i.refs.password], { 'secret-file': secretFilePath });
+        steps.push(`filled the password into ${i.refs.password}${vaultSource ? ' from 1Password' : ' from the secret file'}`);
         await submit(s, i, i.refs.password);
         steps.push(`submitted${i.refs.submit ? ` with ${i.refs.submit}` : ' with Enter'}`);
         i = await after(s, page, entry, i);
@@ -141,11 +166,11 @@ export async function loginFlow(s, site, f) {
     }
     // 4. identifier first (Google, Microsoft, many SSO pages): the email, then the password on the next screen
     if (i.refs.id) {
-      if (f.email && !done.id) {
+      if (email && !done.id) {
         done.id = true;
-        await registry.fill(s, [i.refs.id, String(f.email)], {});
+        await registry.fill(s, [i.refs.id, email], {});
         await submit(s, i, i.refs.id);
-        steps.push(`filled the email into ${i.refs.id} and went on`);
+        steps.push(`filled the email into ${i.refs.id}${vaultSource && !f.email ? ' from 1Password' : ''} and went on`);
         i = await after(s, page, entry, i);
         continue;
       }
@@ -161,6 +186,9 @@ export async function loginFlow(s, site, f) {
     return say(`no sign-in form found on ${where(i)}. Run "surf snap" to see the page; if it shows a sign-in button, click it and run surf login ${entry.site} again.`);
   }
   return [head, ...steps, `stopped after ${steps.length} steps on ${where(i)}. Run "surf snap" to see where it is.`].join('\n');
+  } finally {
+    cleanupTemp();
+  }
 }
 
 export const commands = {

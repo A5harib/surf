@@ -1,0 +1,28 @@
+{
+  "group": "vault",
+  "valueFlags": [
+    "vault",
+    "token-env",
+    "mode"
+  ],
+  "commands": [
+    {
+      "name": "vault",
+      "aliases": [],
+      "capability": "admin",
+      "usage": "vault status | setup [--vault name] [--email addr] [--token-env ENV] [--mode sdk|cli|local] | import-chrome <csv> | lookup <domain>",
+      "summary": "Manage 1Password integration and Chrome password migration",
+      "local": false,
+      "noBrowser": true
+    },
+    {
+      "name": "homescreen",
+      "aliases": [],
+      "capability": "admin",
+      "usage": "homescreen [--url-only]",
+      "summary": "Open the local 1Password and sync setup homescreen",
+      "local": false,
+      "noBrowser": true
+    }
+  ]
+}

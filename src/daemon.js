@@ -66,6 +66,7 @@ if (!acquireLock()) process.exit(0);
 
 const token = crypto.randomBytes(16).toString('hex');
 const tokenBuf = Buffer.from(token);
+const setupNonce = crypto.randomBytes(16).toString('hex');
 const session = new Session();
 const started = Date.now();
 const idleMin = process.env.SURF_IDLE_MINUTES !== undefined ? Number(process.env.SURF_IDLE_MINUTES) : 10;
@@ -111,9 +112,10 @@ async function getRemoteCfg() {
 }
 const remoteBusy = () => !!remoteViewMod?.busy?.();
 
-// Always-ready: start Chrome NOW, overlapping with commands.js import and socket bind.
+// Always-ready: start Chrome NOW unless lazy or running in HTTP/Lightpanda-only engine mode.
 let earlyLaunch = null;
-if (!process.env.SURF_LAZY) {
+const initEngine = (process.env.SURF_ENGINE || '').trim().toLowerCase();
+if (!process.env.SURF_LAZY && initEngine !== 'http' && initEngine !== 'lightpanda') {
   earlyLaunch = session.ensure().catch((e) => console.log(stamp(), 'early launch failed:', e.message));
 }
 // Load commands.js in parallel with Chrome booting (saves ~65ms on cold start).
@@ -280,6 +282,7 @@ function teardown() {
       pushedOnClose = true;
       await safeAutoPush();
     }
+    try { (await loadMod('engine', './engine.js')).getEngine?.(HOME)?.stop?.(); } catch {}
     try { await session.close(); } catch {}
     try { closeAllEvents(); } catch {}
     try { ipcServer.close(); } catch {}
@@ -312,7 +315,7 @@ process.on('unhandledRejection', (e) => {
 // ---- command deadlines & recovery -------------------------------------------
 
 const SLOW_CMDS = new Set(['show', 'headed', 'hide', 'headless', 'stop', 'done', 'sync']);
-const SKIP_PULL_CMDS = new Set(['status', 'stop', 'done', 'sync', 'agents', 'kill-agent']);
+const SKIP_PULL_CMDS = new Set(['status', 'stop', 'done', 'sync', 'agents', 'kill-agent', 'engine', 'read', 'vault', 'homescreen']);
 
 function commandDeadline(c) {
   const cmd = c.cmd;
@@ -379,7 +382,7 @@ async function recoverTimedOut(s, c) {
 // ---- running commands -------------------------------------------------------
 
 // While a person has plain Chrome open nothing can drive it, so agent commands fail fast instead of fighting for the profile.
-const PERSON_OK = new Set(['status', 'show', 'headed', 'hide', 'headless', 'stop', 'done', 'agents', 'kill-agent']);
+const PERSON_OK = new Set(['status', 'show', 'headed', 'hide', 'headless', 'stop', 'done', 'agents', 'kill-agent', 'engine', 'read', 'vault', 'homescreen']);
 // Test seam (SURF_TEST_HOOKS=1): lets test/lifecycle reach session methods that no command exposes directly.
 const hooks = process.env.SURF_TEST_HOOKS ? {
   _person: (a) => session.openForPerson(a).then(() => 'person'),
@@ -596,8 +599,12 @@ function allowed(req) {
 const MAX_BODY = 32 * 1024 * 1024;
 
 async function handleRequest(req, res) {
-  if (!allowed(req)) { res.writeHead(403); res.end(); return; }
   const pathname = (req.url || '/').split('?')[0];
+  if ((pathname === '/setup' || pathname.startsWith('/setup/api/')) && !isLocalIpc(req) && HOST_OK.test(req.headers.host || '')) {
+    const hs = await loadMod('homescreen', './homescreen.js');
+    if (hs.handleSetupRequest && await hs.handleSetupRequest(req, res, { nonce: setupNonce, home: HOME })) return;
+  }
+  if (!allowed(req)) { res.writeHead(403); res.end(); return; }
 
   if (pathname === '/health') {
     const body = JSON.stringify({
@@ -727,6 +734,7 @@ const ipcReady = new Promise((resolve) => {
 });
 
 await Promise.all([tcpReady, ipcReady]);
+globalThis.__surfSetupUrl = `http://127.0.0.1:${port}/setup?k=${setupNonce}`;
 writeState();
 emit('daemon-start', { pid: process.pid, port, pipe: pipeReady ? pipePath : null, version: pkgVersion, spec_hash: SPEC_HASH });
 console.log(`${stamp()} surf daemon ${process.pid} on ${port}${pipeReady ? ` (${pipePath})` : ''}`);

@@ -33,6 +33,8 @@ const LAZY_SPECS = [
   ['./commands/gate.js', 'commands', ['gate']],
   ['./commands/doctor.js', 'commands', ['doctor']],
   ['./commands/agents-cmd.js', 'commands', ['agents', 'kill-agent']],
+  ['./commands/engine.js', 'commands', ['engine', 'read']],
+  ['./commands/vault.js', 'commands', ['vault', 'homescreen']],
 ];
 
 const loadedMods = new Map();
@@ -73,7 +75,7 @@ export const ALIASES = {
   logs: 'console', cookie: 'cookies', link: 'links', approve: 'gate',
 };
 // These must not launch a browser just to answer.
-export const NO_BROWSER = new Set(['status', 'stop', 'show', 'hide', 'dialog', 'ext', 'sync', 'auth', 'login', 'gate', 'doctor', 'agents', 'kill-agent']);
+export const NO_BROWSER = new Set(['status', 'stop', 'show', 'hide', 'dialog', 'ext', 'sync', 'auth', 'login', 'gate', 'doctor', 'agents', 'kill-agent', 'engine', 'read', 'vault', 'homescreen']);
 
 export async function run(s, { cmd, args, flags }) {
   const name = ALIASES[cmd] || cmd;

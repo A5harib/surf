@@ -1,0 +1,26 @@
+{
+  "group": "engine",
+  "valueFlags": [
+    "engine"
+  ],
+  "commands": [
+    {
+      "name": "engine",
+      "aliases": [],
+      "capability": "admin",
+      "usage": "engine [status|auto|http|lightpanda|shell|chrome]",
+      "summary": "Show or set the three-tier browser engine mode",
+      "local": false,
+      "noBrowser": true
+    },
+    {
+      "name": "read",
+      "aliases": [],
+      "capability": "read",
+      "usage": "read <url> [--snap] [--links] [--html] [--engine auto|http|lightpanda|shell|chrome]",
+      "summary": "Fetch a page via Tier 1 HTTP, Tier 2 Lightpanda, or Tier 3 browser",
+      "local": false,
+      "noBrowser": true
+    }
+  ]
+}

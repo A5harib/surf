@@ -23,7 +23,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
-import { PROFILE, CHROME_STATE } from './paths.js';
+import { HOME, PROFILE, CHROME_STATE } from './paths.js';
+import { isVaultConfigured } from './onepassword.js';
 import * as fedcm from './fedcm.js';
 import { extList, loadAll, soloState } from './extensions.js';
 import * as hints from './hints.js';
@@ -135,6 +136,45 @@ let pwLoad;
 const DRIVER = process.env.SURF_DRIVER === 'playwright' ? 'playwright-core' : 'rebrowser-playwright-core';
 export const driver = { stealth: DRIVER !== 'playwright-core' };
 const pw = () => (pwLoad ||= import(DRIVER).catch(() => { driver.stealth = false; return import('playwright-core'); }).then((m) => m.chromium));
+
+export function findHeadlessShell(home = HOME) {
+  if (process.env.SURF_HEADLESS_SHELL && fs.existsSync(process.env.SURF_HEADLESS_SHELL)) {
+    return process.env.SURF_HEADLESS_SHELL;
+  }
+  const binNames = WIN ? ['chrome-headless-shell.exe', 'headless_shell.exe'] : ['chrome-headless-shell', 'headless_shell'];
+  const roots = [
+    path.join(path.resolve(home), 'bin'),
+    WIN ? path.join(process.env.LOCALAPPDATA || '', 'ms-playwright') : path.join(process.env.HOME || '', '.cache', 'ms-playwright'),
+    path.join(process.env.USERPROFILE || process.env.HOME || '', '.cache', 'puppeteer', 'chrome-headless-shell'),
+  ].filter(Boolean);
+
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    for (const b of binNames) {
+      const direct = path.join(root, b);
+      if (fs.existsSync(direct)) return direct;
+    }
+    try {
+      const dirs = fs.readdirSync(root).filter((d) => /headless_shell|win64|linux|mac/i.test(d)).sort().reverse();
+      for (const d of dirs) {
+        const sub = path.join(root, d);
+        for (const b of binNames) {
+          const p1 = path.join(sub, b);
+          if (fs.existsSync(p1)) return p1;
+        }
+        try {
+          for (const d2 of fs.readdirSync(sub)) {
+            for (const b of binNames) {
+              const p2 = path.join(sub, d2, b);
+              if (fs.existsSync(p2)) return p2;
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  return null;
+}
 
 export function findChrome() {
   if (process.env.SURF_CHROME) return process.env.SURF_CHROME;
@@ -451,7 +491,11 @@ export class Session {
     await this.#freeProfile();
     keepSessionCookies();
     clearChromeSession(); // we pass the tabs on the command line; Chrome restoring its own copy too would double them
-    const urls = [...new Set([...cleanTabs(this.tabs, this.cur).urls, ...extra])];
+    const cleaned = cleanTabs(this.tabs, this.cur).urls;
+    const setupFallback = !cleaned.length && !extra.length && !isVaultConfigured(HOME) && globalThis.__surfSetupUrl
+      ? [globalThis.__surfSetupUrl]
+      : [];
+    const urls = [...new Set([...cleaned, ...extra, ...setupFallback])];
     const args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', '--disable-background-mode', ...OFFSCREEN, ...urls];
     const proc = spawn(exe, args, { detached: true, stdio: 'ignore' });
     let err; proc.on('error', (e) => { err = e; });
@@ -627,7 +671,10 @@ export class Session {
   }
 
   async launch(headed = false, urls = [], cur = 0, attempt = 1) {
-    const exe = findChrome();
+    const enginePref = (process.env.SURF_ENGINE || '').trim().toLowerCase();
+    const shellExe = !headed && enginePref !== 'chrome' ? findHeadlessShell(HOME) : null;
+    const exe = shellExe || findChrome();
+    const isShell = !!shellExe;
     fs.mkdirSync(PROFILE, { recursive: true });
     try { fs.unlinkSync(PORT_FILE); } catch {}
     keepSessionCookies();
@@ -652,7 +699,8 @@ export class Session {
     args.push(extOn ? '--enable-unsafe-extension-debugging' : '--disable-extensions');
     if (headed) args.push(...OFFSCREEN);
     if (!headed) {
-      args.push('--headless=new', '--hide-scrollbars', '--mute-audio',
+      if (!isShell) args.push('--headless=new');
+      args.push('--hide-scrollbars', '--mute-audio',
         `--window-size=${VIEW.w + FRAME[0]},${VIEW.h + FRAME[1]}`,
         SCREEN, // headless reports an 800x600 monitor otherwise
         ...leanHeadlessFlags());

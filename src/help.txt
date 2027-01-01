@@ -42,6 +42,10 @@ INSPECT
   surf cookies [get|clear] [domain] | storage [--session]
   surf viewport <w> <h> | mobile | tablet | desktop
   surf fast [off|lite|text]        block ads, trackers, fonts (lite) and images (text)
+  surf engine [status|auto|http|lightpanda|shell|chrome]   three-tier browser engine mode
+  surf read <url> [--snap|--links|--html]   fast zero-browser HTTP/Lightpanda read with browser fallback
+  surf vault status|setup|import-chrome|lookup   1Password vault and Chrome CSV migration
+  surf homescreen [--url-only]     open the local 1Password and sync setup homescreen
 
 BROWSER
   surf back | forward | reload | url | title

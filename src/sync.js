@@ -20,6 +20,7 @@ import https from 'node:https';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { HOME } from './paths.js';
+import { saveCookieCache } from './engine-http.js';
 
 const VERSION = 1;
 const ALG = 'aes-256-gcm';
@@ -360,7 +361,10 @@ export async function exportSnapshot(session, home = HOME, known = []) {
   const clean = cookies.map((c) => cleanCookie(c, t)).filter(Boolean).sort(cookieSort);
   const sorted = {};
   for (const o of Object.keys(origins).sort()) sorted[o] = origins[o];
-  return { v: 1, cookies: clean, origins: sorted };
+  const root = rootOf(session);
+  const openTabs = (root.pages?.() || []).filter((p) => !p.isClosed()).map((p) => p.url()).filter((u) => /^https?:\/\//i.test(u));
+  saveCookieCache(clean, home);
+  return { v: 1, cookies: clean, origins: sorted, ...(openTabs.length ? { tabs: [...new Set(openTabs)].slice(0, 12) } : {}) };
 }
 
 // Fields an older or newer Chrome may refuse. Used only when a cookie fails as-is.
@@ -603,12 +607,27 @@ export async function pullSync(session, opts = {}) {
   }
   const t3 = performance.now();
   const ck = await injectCookies(session, snap.cookies || []);
+  saveCookieCache(snap.cookies || [], home);
   const ls = await restoreStorage(session, snap.origins || {});
+  let restoredTabs = 0;
+  if (Array.isArray(snap.tabs) && snap.tabs.length && opts.restoreTabs !== false) {
+    const root = rootOf(session);
+    const live = (root.pages?.() || []).filter((p) => !p.isClosed());
+    const hasRealTabs = live.some((p) => /^https?:\/\//i.test(p.url()));
+    if (!hasRealTabs && root.context) {
+      for (let idx = 0; idx < snap.tabs.length; idx++) {
+        const u = snap.tabs[idx];
+        const p = idx === 0 && live[0] ? live[0] : await root.context.newPage();
+        await p.goto(u, { waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {});
+        restoredTabs++;
+      }
+    }
+  }
   const tInject = since(t3);
   const at = now();
   const knownOrigins = [...new Set([...(state.knownOrigins || []), ...Object.keys(snap.origins || {})])].sort();
   writeSyncState(home, { ...state, target: cfg.target, knownOrigins, lastPulledHash: row.hash, lastPushedHash: row.hash, lastPullAt: at, lastCheckAt: at, remoteUpdatedAt: row.updatedAt });
-  const out = { ok: true, pulled: true, profile: name, backend: cfg.backend, hash: row.hash, cookies: ck.set, origins: ls.origins, storageKeys: ls.keys, remoteUpdatedAt: row.updatedAt, bytes: row.payload.length, ms: since(t0), timings: { check: tCheck, download: tDownload, decrypt: tOpen, inject: tInject } };
+  const out = { ok: true, pulled: true, profile: name, backend: cfg.backend, hash: row.hash, cookies: ck.set, origins: ls.origins, storageKeys: ls.keys, ...(restoredTabs ? { restoredTabs } : {}), remoteUpdatedAt: row.updatedAt, bytes: row.payload.length, ms: since(t0), timings: { check: tCheck, download: tDownload, decrypt: tOpen, inject: tInject } };
   if (ck.failed.length) out.cookiesFailed = ck.failed;
   return out;
 }
