@@ -82,83 +82,77 @@ function renderHtml(nonce) {
 <title>Surf</title>
 <style>
   :root {
-    --bg: #0b0c0e;
-    --surface: #14161a;
-    --border: #252932;
-    --text: #f1f3f6;
-    --muted: #8b93a1;
-    --accent: #3b82f6;
-    --ok: #22c55e;
-    --err: #ef4444;
+    --bg: #f6f5f1;
+    --surface: #ffffff;
+    --border: #dcdad3;
+    --ink: #161614;
+    --muted: #66645c;
+    --ok: #15803d;
+    --err: #b91c1c;
     --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
-    --sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
     min-height: 100vh;
-    display: grid;
-    place-items: center;
     background: var(--bg);
-    color: var(--text);
+    color: var(--ink);
     font-family: var(--sans);
-    padding: 24px;
+    padding: 12vh 24px 48px;
   }
   main {
     width: 100%;
-    max-width: 440px;
-    text-align: center;
+    max-width: 420px;
+    margin: 0 auto;
   }
-  .logo {
+  .wordmark {
     font-family: var(--mono);
     font-size: 13px;
-    letter-spacing: 0.2em;
-    text-transform: uppercase;
+    font-weight: 600;
     color: var(--muted);
-    margin: 0 0 18px;
+    margin: 0 0 28px;
   }
   h1 {
-    font-size: 28px;
-    font-weight: 650;
+    font-size: 24px;
+    font-weight: 600;
     letter-spacing: -0.02em;
-    margin: 0 0 10px;
+    margin: 0 0 8px;
   }
   p.lead {
     color: var(--muted);
-    font-size: 15px;
-    line-height: 1.5;
-    margin: 0 0 28px;
+    font-size: 14px;
+    line-height: 1.55;
+    margin: 0 0 24px;
   }
   .primary-btn {
     width: 100%;
-    padding: 14px 20px;
-    border-radius: 10px;
-    border: none;
-    background: var(--text);
-    color: var(--bg);
-    font-size: 15px;
-    font-weight: 650;
+    padding: 12px 16px;
+    border-radius: 6px;
+    border: 1px solid var(--ink);
+    background: var(--ink);
+    color: var(--surface);
+    font-size: 14px;
+    font-weight: 600;
     cursor: pointer;
-    transition: opacity 0.12s ease, transform 0.08s ease;
   }
-  .primary-btn:hover { opacity: 0.9; }
-  .primary-btn:active { transform: translateY(1px); }
+  .primary-btn:hover { background: #2c2b28; }
   .primary-btn:disabled { opacity: 0.5; cursor: wait; }
   .secondary-btn {
     width: 100%;
-    margin-top: 10px;
-    padding: 11px 16px;
-    border-radius: 10px;
+    margin-top: 8px;
+    padding: 10px 14px;
+    border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--surface);
-    color: var(--text);
-    font-size: 14px;
+    color: var(--ink);
+    font-size: 13px;
     font-weight: 500;
     cursor: pointer;
   }
-  .secondary-btn:hover { border-color: #3a404d; }
+  .secondary-btn:hover { border-color: var(--ink); }
   .status {
-    margin-top: 16px;
+    margin-top: 14px;
     font-family: var(--mono);
     font-size: 12px;
     color: var(--muted);
@@ -169,38 +163,31 @@ function renderHtml(nonce) {
   .search-form {
     display: flex;
     gap: 8px;
-    margin-bottom: 20px;
+    margin-bottom: 18px;
   }
   .search-form input {
     flex: 1;
-    padding: 13px 16px;
-    border-radius: 10px;
+    padding: 11px 14px;
+    border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--surface);
-    color: var(--text);
-    font-size: 15px;
+    color: var(--ink);
+    font-size: 14px;
   }
-  .search-form input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .pills {
+  .search-form input:focus { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .meta-row {
     display: flex;
-    justify-content: center;
     flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 24px;
-  }
-  .pill {
+    gap: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
     font-family: var(--mono);
     font-size: 12px;
-    padding: 6px 11px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--surface);
     color: var(--muted);
   }
-  .pill.ok { color: var(--ok); border-color: rgba(34, 197, 94, 0.35); }
+  .meta-row .ok { color: var(--ok); }
   details {
     margin-top: 28px;
-    text-align: left;
     border-top: 1px solid var(--border);
     padding-top: 14px;
   }
@@ -208,21 +195,19 @@ function renderHtml(nonce) {
     font-size: 12px;
     color: var(--muted);
     cursor: pointer;
-    text-align: center;
-    list-style: none;
   }
   .adv {
-    margin-top: 14px;
+    margin-top: 12px;
     display: grid;
-    gap: 10px;
+    gap: 8px;
   }
   .adv input {
     width: 100%;
-    padding: 9px 12px;
-    border-radius: 8px;
+    padding: 9px 11px;
+    border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--surface);
-    color: var(--text);
+    color: var(--ink);
     font-family: var(--mono);
     font-size: 12px;
   }
@@ -231,19 +216,19 @@ function renderHtml(nonce) {
 </head>
 <body>
 <main>
-  <p class="logo">SURF</p>
+  <p class="wordmark">surf</p>
 
   <section id="view-setup">
     <h1>Sign in to 1Password</h1>
-    <p class="lead">Sign in once. Surf handles your passwords, Chrome migration, and session sync automatically.</p>
+    <p class="lead">Sign in once. Surf handles your logins, Chrome import, and session sync from there.</p>
     <button type="button" class="primary-btn" id="btn-signin">Sign in to 1Password</button>
-    <button type="button" class="secondary-btn hidden" id="btn-import-found">Import Chrome passwords found in Downloads</button>
+    <button type="button" class="secondary-btn hidden" id="btn-import-found">Import Chrome passwords from Downloads</button>
     <div class="status" id="setup-status"></div>
 
     <details>
-      <summary>Already have a 1Password token or CSV?</summary>
+      <summary>Use a token or CSV file instead</summary>
       <div class="adv">
-        <input id="adv-token" type="password" placeholder="1Password Service Account Token (optional)">
+        <input id="adv-token" type="password" placeholder="1Password Service Account Token">
         <button type="button" class="secondary-btn" id="btn-save-token" style="margin-top:0">Connect with token</button>
         <input id="adv-csv" type="file" accept=".csv,text/csv">
       </div>
@@ -251,14 +236,13 @@ function renderHtml(nonce) {
   </section>
 
   <section id="view-ready" class="hidden">
-    <h1>Surf</h1>
     <form class="search-form" id="go-form">
-      <input id="go-url" type="text" placeholder="Enter a URL or search..." autocomplete="off">
+      <input id="go-url" type="text" placeholder="Type a URL or search" autocomplete="off">
     </form>
-    <div class="pills">
-      <span class="pill ok" id="pill-vault">1Password connected</span>
-      <span class="pill" id="pill-engine">engine: auto</span>
-      <span class="pill" id="pill-sync">sync: on</span>
+    <div class="meta-row">
+      <span class="ok" id="pill-vault">1Password</span>
+      <span id="pill-engine">engine: auto</span>
+      <span id="pill-sync">sync: local</span>
     </div>
     <div class="status" id="ready-status"></div>
   </section>
