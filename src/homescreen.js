@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { HOME } from './paths.js';
 import { vaultStatus, configureVault, importChromeCsv, getSyncPassphrase } from './onepassword.js';
 import { getEngine, setEngineMode } from './engine.js';
@@ -80,6 +81,7 @@ function renderHtml(nonce) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Surf</title>
+<link rel="icon" type="image/svg+xml" href="/setup/icon.svg">
 <style>
   :root {
     --bg: #f6f5f1;
@@ -371,6 +373,18 @@ refresh();
 export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
   const u = new URL(req.url || '/', 'http://127.0.0.1');
   const pathname = u.pathname;
+
+  if (pathname === '/setup/icon.svg' && req.method === 'GET') {
+    const iconPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'site', 'public', 'icon.svg');
+    try {
+      const svg = fs.readFileSync(iconPath);
+      res.writeHead(200, { 'content-type': 'image/svg+xml', 'content-length': svg.length, 'cache-control': 'public, max-age=3600' });
+      res.end(svg);
+    } catch {
+      res.writeHead(404); res.end();
+    }
+    return true;
+  }
 
   if (pathname === '/setup' && req.method === 'GET') {
     if (u.searchParams.get('k') !== nonce) {

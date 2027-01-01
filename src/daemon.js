@@ -600,7 +600,7 @@ const MAX_BODY = 32 * 1024 * 1024;
 
 async function handleRequest(req, res) {
   const pathname = (req.url || '/').split('?')[0];
-  if ((pathname === '/setup' || pathname.startsWith('/setup/api/')) && !isLocalIpc(req) && HOST_OK.test(req.headers.host || '')) {
+  if ((pathname === '/setup' || pathname === '/setup/icon.svg' || pathname.startsWith('/setup/api/')) && !isLocalIpc(req) && HOST_OK.test(req.headers.host || '')) {
     const hs = await loadMod('homescreen', './homescreen.js');
     if (hs.handleSetupRequest && await hs.handleSetupRequest(req, res, { nonce: setupNonce, home: HOME })) return;
   }
