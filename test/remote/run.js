@@ -450,7 +450,7 @@ await test('surf remote connect reuses saved pairing with no new code; status an
   const pairStartBefore = seen.pairStarts;
   const c = await runRemoteCli(['connect', '--tunnel', 'none', '--public-url', 'https://reused.invalid'], { APPDATA: fakeAppData });
   eq(c.code, 0, c.err || c.out);
-  ok(c.out.includes('already paired as "test pc"'), `expected reuse notice, got: ${c.out}`);
+  ok(c.out.includes('already linked as "test pc"'), `expected reuse notice, got: ${c.out}`);
   ok(c.out.includes('online as "test pc"'), `expected online output, got: ${c.out}`);
   eq(seen.pairStarts, pairStartBefore, 'must not call /v1/pair/start when already paired');
 
@@ -511,6 +511,8 @@ await test('site session cookie is long-lived (365d), SameSite=Lax, HttpOnly, Se
     const info = core.sessionInfo(req);
     eq(info?.email, 'owner@example.com');
     ok(typeof info?.iat === 'number' && info.iat > 0, 'has iat for sliding refresh');
+    process.env.SURF_ALLOWED_EMAILS = '*';
+    eq(core.allowed('anyone@example.org'), true, 'open sign-up'); eq(core.allowed(''), false, 'an account without an email');
     process.env.SURF_ALLOWED_EMAILS = 'other@example.com';
     eq(core.sessionInfo(req), null, 'revoked immediately when removed from allow list');
   } finally {

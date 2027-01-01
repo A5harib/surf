@@ -139,7 +139,7 @@ async function finish(pair, args, flags) {
   let view;
   try { view = await accountView(BASE); } catch (e) {
     out(`sessions not synced: ${e.message}`);
-    if (!flags['first-run']) process.exitCode = 1;
+    if (!/does not store/.test(e.message)) process.exitCode = 1; // an older site still does remote access
     return;
   }
   out(`account ${view.email || (await account(linked(BASE))).account}`);

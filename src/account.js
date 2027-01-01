@@ -32,7 +32,7 @@ export function linked(home = HOME) {
   return p && { ...p, site: process.env.SURF_SYNC_SITE || p.syncSite || p.site };
 }
 
-async function call(pair, route, body = {}) {
+export async function call(pair, route, body = {}) {
   const p = `/v1/device/${route}`, text = JSON.stringify(body), ts = Date.now();
   let r;
   try {

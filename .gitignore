@@ -8,3 +8,4 @@ test/stealth/out/
 home/
 bin/bw.exe
 bin/bw
+.vercel/
