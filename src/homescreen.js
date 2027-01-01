@@ -41,22 +41,61 @@ function json(res, code, data) {
   res.end(body);
 }
 
-// Look for Chrome's default exported CSV in ~/Downloads so the user never has to hunt for files.
-function findChromeExportCsv() {
-  const dl = path.join(os.homedir(), 'Downloads');
-  try {
-    const files = fs.readdirSync(dl)
-      .filter((f) => /^chrome.*passwords.*\.csv$/i.test(f) || /^passwords.*\.csv$/i.test(f))
-      .map((f) => {
-        const full = path.join(dl, f);
-        const st = fs.statSync(full);
-        return { full, name: f, mtime: st.mtimeMs };
-      })
-      .sort((a, b) => b.mtime - a.mtime);
-    return files[0] || null;
-  } catch {
-    return null;
+// Find the newest Chrome exported passwords CSV using Chrome's download history + Documents/Downloads/Desktop.
+function findChromeExportCsv(home = HOME) {
+  const candidates = new Map();
+  const consider = (full) => {
+    try {
+      if (!full || !fs.existsSync(full)) return;
+      const st = fs.statSync(full);
+      if (!st.isFile() || st.size < 20) return;
+      candidates.set(path.resolve(full), { full: path.resolve(full), name: path.basename(full), mtime: st.mtimeMs });
+    } catch {}
+  };
+
+  // 1. Check Chrome's download history (both Surf profile and user's main Chrome profile) for any saved *passwords*.csv path.
+  const historyFiles = [
+    path.join(path.resolve(home), 'profile', 'Default', 'History'),
+    path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'User Data', 'Default', 'History'),
+    path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'Default', 'History'),
+    path.join(os.homedir(), '.config', 'google-chrome', 'Default', 'History'),
+  ].filter(Boolean);
+
+  const pathRe = process.platform === 'win32'
+    ? /[A-Za-z]:\\[^\0\r\n"<>|*?]{1,240}passwords[^\0\r\n"<>|*?]{0,60}\.csv/gi
+    : /\/[^\0\r\n"<>|*?]{1,240}passwords[^\0\r\n"<>|*?]{0,60}\.csv/gi;
+
+  for (const hf of historyFiles) {
+    if (!fs.existsSync(hf)) continue;
+    const tmp = path.join(os.tmpdir(), `surf-hist-${process.pid}-${Date.now()}.tmp`);
+    try {
+      fs.copyFileSync(hf, tmp);
+      const raw = fs.readFileSync(tmp, 'latin1');
+      let m;
+      while ((m = pathRe.exec(raw)) !== null) consider(m[0]);
+    } catch {} finally {
+      try { fs.unlinkSync(tmp); } catch {}
+    }
   }
+
+  // 2. Also scan Documents, Downloads, Desktop, and OneDrive Documents directly.
+  const dirs = [
+    path.join(os.homedir(), 'Documents'),
+    path.join(os.homedir(), 'Downloads'),
+    path.join(os.homedir(), 'Desktop'),
+    path.join(os.homedir(), 'OneDrive', 'Documents'),
+    path.join(os.homedir(), 'OneDrive', 'Desktop'),
+  ];
+  for (const dir of dirs) {
+    try {
+      for (const f of fs.readdirSync(dir)) {
+        if (/passwords.*\.csv$/i.test(f)) consider(path.join(dir, f));
+      }
+    } catch {}
+  }
+
+  const sorted = [...candidates.values()].sort((a, b) => b.mtime - a.mtime);
+  return sorted[0] || null;
 }
 
 // Sign in or unlock Bitwarden via bundled bw.exe using --passwordenv so the password never touches argv.
@@ -308,7 +347,7 @@ function renderHtml(nonce) {
       <button type="submit" class="primary-btn" id="btn-signin">Sign in to Bitwarden</button>
     </form>
     <a class="small-link" href="https://vault.bitwarden.com/#/register">Create a free Bitwarden account</a>
-    <button type="button" class="secondary-btn hidden" id="btn-import-found">Import Chrome passwords from Downloads</button>
+    <button type="button" class="secondary-btn hidden" id="btn-import-found">Import exported Chrome passwords</button>
     <div class="status" id="setup-status"></div>
   </section>
 
@@ -424,7 +463,7 @@ async function checkAutoImport() {
       autoImporting = true;
       const st = document.getElementById('ready-status');
       st.className = 'status';
-      st.textContent = 'Found ' + s.chromeCsv.name + ' in Downloads. Importing into Bitwarden...';
+      st.textContent = 'Found ' + s.chromeCsv.name + '. Importing into Bitwarden...';
       const res = await api('/setup/api/auto-import-chrome', { method: 'POST' });
       baselineCsvMtime = s.chromeCsv.mtime;
       waitingForChromeExport = false;
@@ -456,8 +495,8 @@ document.getElementById('btn-ready-import').addEventListener('click', async () =
   baselineCsvMtime = s.chromeCsv ? s.chromeCsv.mtime : 0;
   waitingForChromeExport = true;
   box.classList.remove('hidden');
-  try { await navigator.clipboard.writeText('chrome://password-manager/settings'); st.className = 'status'; st.textContent = 'Copied chrome://password-manager/settings. Waiting for exported CSV in Downloads...'; } catch {
-    st.className = 'status'; st.textContent = 'Waiting for exported Chrome Passwords.csv in Downloads...';
+  try { await navigator.clipboard.writeText('chrome://password-manager/settings'); st.className = 'status'; st.textContent = 'Copied chrome://password-manager/settings. Waiting for exported CSV...'; } catch {
+    st.className = 'status'; st.textContent = 'Waiting for exported Chrome Passwords.csv...';
   }
 });
 
@@ -558,7 +597,7 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
         vaultStatus(home),
         syncStatus({ home, offline: true }),
       ]);
-      const csv = findChromeExportCsv();
+      const csv = findChromeExportCsv(home);
       json(res, 200, {
         ok: true,
         vault,
@@ -577,7 +616,7 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
       const resBw = bwSignIn({ email: body.email, password: body.password, code: body.code });
       const cfg = configureVault({ mode: 'bitwarden', email: resBw.email, bwSession: resBw.session }, home);
       let imported = 0;
-      const csv = findChromeExportCsv();
+      const csv = findChromeExportCsv(home);
       if (csv?.full) {
         const imp = await importChromeCsv(csv.full, { home }).catch(() => null);
         if (imp?.imported) imported = imp.imported;
@@ -598,7 +637,7 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
           email: bw.email || undefined,
         }, home);
         let imported = 0;
-        const csv = findChromeExportCsv();
+        const csv = findChromeExportCsv(home);
         if (csv?.full) {
           const imp = await importChromeCsv(csv.full, { home }).catch(() => null);
           if (imp?.imported) imported = imp.imported;
@@ -622,7 +661,7 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
       if (hasEnvToken) {
         const cfg = configureVault({ mode: 'sdk' }, home);
         let imported = 0;
-        const csv = findChromeExportCsv();
+        const csv = findChromeExportCsv(home);
         if (csv?.full) {
           const imp = await importChromeCsv(csv.full, { home }).catch(() => null);
           if (imp?.imported) imported = imp.imported;
@@ -636,8 +675,8 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
     }
 
     if (pathname === '/setup/api/auto-import-chrome' && req.method === 'POST') {
-      const csv = findChromeExportCsv();
-      if (!csv?.full) throw new Error('No Chrome Passwords.csv found in Downloads.');
+      const csv = findChromeExportCsv(home);
+      if (!csv?.full) throw new Error('No exported Chrome passwords CSV found in Chrome download history, Documents, or Downloads.');
       const resImport = await importChromeCsv(csv.full, { home });
       json(res, 200, resImport);
       return true;
