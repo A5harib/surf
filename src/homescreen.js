@@ -1,7 +1,10 @@
-// Surf Setup Homescreen & Dashboard served by the local daemon on http://127.0.0.1:<port>/setup?k=<nonce>.
-// When 1Password is not configured yet, `surf show` (with no open tabs) or `surf setup` lands here
-// so the user can connect 1Password, import Chrome Passwords.csv, and enable encrypted session sync.
+// Surf Setup Homescreen & Home served by the local daemon on http://127.0.0.1:<port>/setup?k=<nonce>.
+// Minimal one-button flow: sign in to 1Password and Surf configures vault, Chrome import, and sync automatically.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { HOME } from './paths.js';
 import { vaultStatus, configureVault, importChromeCsv, getSyncPassphrase } from './onepassword.js';
 import { getEngine, setEngineMode } from './engine.js';
@@ -37,6 +40,38 @@ function json(res, code, data) {
   res.end(body);
 }
 
+// Look for Chrome's default exported CSV in ~/Downloads so the user never has to hunt for files.
+function findChromeExportCsv() {
+  const dl = path.join(os.homedir(), 'Downloads');
+  try {
+    const files = fs.readdirSync(dl)
+      .filter((f) => /^chrome.*passwords.*\.csv$/i.test(f) || /^passwords.*\.csv$/i.test(f))
+      .map((f) => {
+        const full = path.join(dl, f);
+        return { full, mtime: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+    return files[0]?.full || null;
+  } catch {
+    return null;
+  }
+}
+
+// Try to detect an active 1Password session (env token or `op` CLI desktop integration).
+function detect1PasswordCli() {
+  try {
+    const out = execFileSync('op', ['whoami', '--format', 'json'], {
+      encoding: 'utf8',
+      timeout: 4000,
+      windowsHide: true,
+    });
+    const who = JSON.parse(out || '{}');
+    return { signedIn: true, email: who.email || '', account: who.url || '' };
+  } catch {
+    return { signedIn: false };
+  }
+}
+
 function renderHtml(nonce) {
   const safeNonce = JSON.stringify(nonce);
   return `<!doctype html>
@@ -44,510 +79,303 @@ function renderHtml(nonce) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Surf Setup &amp; Home</title>
+<title>Surf</title>
 <style>
   :root {
-    --bg: #0c0d0f;
+    --bg: #0b0c0e;
     --surface: #14161a;
-    --surface-2: #1b1e24;
-    --border: #272b33;
-    --text: #eceef2;
-    --muted: #939aa6;
-    --accent: #f59e0b;
-    --accent-dim: rgba(245, 158, 11, 0.14);
+    --border: #252932;
+    --text: #f1f3f6;
+    --muted: #8b93a1;
+    --accent: #3b82f6;
     --ok: #22c55e;
-    --ok-dim: rgba(34, 197, 94, 0.14);
     --err: #ef4444;
-    --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
     --sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
     min-height: 100vh;
-    background:
-      radial-gradient(circle at 12% 0%, rgba(245, 158, 11, 0.08), transparent 42%),
-      linear-gradient(180deg, #0b0c0e 0%, #101216 100%);
+    display: grid;
+    place-items: center;
+    background: var(--bg);
     color: var(--text);
     font-family: var(--sans);
-    line-height: 1.5;
+    padding: 24px;
   }
   main {
-    max-width: 920px;
-    margin: 0 auto;
-    padding: 36px 24px 64px;
+    width: 100%;
+    max-width: 440px;
+    text-align: center;
   }
-  header {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 16px;
-    padding-bottom: 24px;
-    border-bottom: 1px solid var(--border);
-    margin-bottom: 28px;
-  }
-  .brand {
+  .logo {
     font-family: var(--mono);
-    font-size: 12px;
-    letter-spacing: 0.14em;
+    font-size: 13px;
+    letter-spacing: 0.2em;
     text-transform: uppercase;
-    color: var(--accent);
-    margin: 0 0 6px;
+    color: var(--muted);
+    margin: 0 0 18px;
   }
   h1 {
     font-size: 28px;
     font-weight: 650;
     letter-spacing: -0.02em;
-    margin: 0;
+    margin: 0 0 10px;
   }
-  .subtitle {
+  p.lead {
     color: var(--muted);
-    margin: 6px 0 0;
+    font-size: 15px;
+    line-height: 1.5;
+    margin: 0 0 28px;
+  }
+  .primary-btn {
+    width: 100%;
+    padding: 14px 20px;
+    border-radius: 10px;
+    border: none;
+    background: var(--text);
+    color: var(--bg);
+    font-size: 15px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: opacity 0.12s ease, transform 0.08s ease;
+  }
+  .primary-btn:hover { opacity: 0.9; }
+  .primary-btn:active { transform: translateY(1px); }
+  .primary-btn:disabled { opacity: 0.5; cursor: wait; }
+  .secondary-btn {
+    width: 100%;
+    margin-top: 10px;
+    padding: 11px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
     font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .secondary-btn:hover { border-color: #3a404d; }
+  .status {
+    margin-top: 16px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    min-height: 18px;
+  }
+  .status.ok { color: var(--ok); }
+  .status.err { color: var(--err); }
+  .search-form {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 20px;
+  }
+  .search-form input {
+    flex: 1;
+    padding: 13px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 15px;
+  }
+  .search-form input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .pills {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 24px;
   }
   .pill {
     font-family: var(--mono);
     font-size: 12px;
-    padding: 6px 12px;
+    padding: 6px 11px;
     border-radius: 999px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--muted);
-    white-space: nowrap;
   }
-  .pill.ready {
-    border-color: rgba(34, 197, 94, 0.4);
-    background: var(--ok-dim);
-    color: var(--ok);
+  .pill.ok { color: var(--ok); border-color: rgba(34, 197, 94, 0.35); }
+  details {
+    margin-top: 28px;
+    text-align: left;
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
   }
-  .pill.setup {
-    border-color: rgba(245, 158, 11, 0.45);
-    background: var(--accent-dim);
-    color: var(--accent);
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 16px;
-    margin-bottom: 24px;
-  }
-  .stat {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 16px 18px;
-  }
-  .stat-label {
-    font-family: var(--mono);
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--muted);
-  }
-  .stat-val {
-    font-size: 20px;
-    font-weight: 600;
-    margin-top: 4px;
-  }
-  .stat-sub {
+  summary {
     font-size: 12px;
     color: var(--muted);
-    margin-top: 4px;
-    font-family: var(--mono);
-  }
-  section.card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 22px 24px;
-    margin-bottom: 18px;
-  }
-  .card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 14px;
-  }
-  .step-tag {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--accent);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-  h2 {
-    font-size: 18px;
-    font-weight: 600;
-    margin: 2px 0 0;
-  }
-  .row {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 14px;
-    margin-bottom: 14px;
-  }
-  label {
-    display: block;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted);
-    margin-bottom: 6px;
-  }
-  input, select {
-    width: 100%;
-    padding: 10px 12px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-    color: var(--text);
-    font-family: var(--mono);
-    font-size: 13px;
-  }
-  input:focus, select:focus {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-  button {
-    appearance: none;
-    border: 1px solid var(--accent);
-    background: var(--accent);
-    color: #0b0c0e;
-    font-weight: 650;
-    font-size: 13px;
-    padding: 10px 16px;
-    border-radius: 8px;
     cursor: pointer;
-    transition: transform 0.08s ease, opacity 0.12s ease;
-  }
-  button:hover { opacity: 0.92; }
-  button:active { transform: translateY(1px); }
-  button.secondary {
-    background: var(--surface-2);
-    border-color: var(--border);
-    color: var(--text);
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-    margin-top: 8px;
-  }
-  .dropzone {
-    border: 1.5px dashed var(--border);
-    border-radius: 10px;
-    padding: 20px;
     text-align: center;
-    background: var(--surface-2);
-    cursor: pointer;
-    margin-bottom: 12px;
-    transition: border-color 0.15s ease, background 0.15s ease;
+    list-style: none;
   }
-  .dropzone.over {
-    border-color: var(--accent);
-    background: var(--accent-dim);
+  .adv {
+    margin-top: 14px;
+    display: grid;
+    gap: 10px;
   }
-  .hint {
-    font-size: 13px;
-    color: var(--muted);
-    margin: 0 0 12px;
-  }
-  code {
-    font-family: var(--mono);
-    font-size: 12px;
-    background: var(--surface-2);
-    padding: 2px 6px;
-    border-radius: 5px;
+  .adv input {
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: 8px;
     border: 1px solid var(--border);
-  }
-  .msg {
+    background: var(--surface);
+    color: var(--text);
     font-family: var(--mono);
     font-size: 12px;
-    margin-top: 10px;
-    min-height: 18px;
   }
-  .msg.ok { color: var(--ok); }
-  .msg.err { color: var(--err); }
+  .hidden { display: none; }
 </style>
 </head>
 <body>
 <main>
-  <header>
-    <div>
-      <p class="brand">SURF RUNTIME</p>
-      <h1 id="page-title">Set up 1Password and sync</h1>
-      <p class="subtitle" id="page-sub">Connect your vault once so Surf autofills logins for you and your agents without Chrome lock-in.</p>
-    </div>
-    <span class="pill setup" id="status-pill">Setup required</span>
-  </header>
+  <p class="logo">SURF</p>
 
-  <div class="grid" id="stats-grid">
-    <div class="stat">
-      <div class="stat-label">Engine tier</div>
-      <div class="stat-val" id="stat-engine">auto</div>
-      <div class="stat-sub" id="stat-engine-sub">HTTP -&gt; Lightpanda -&gt; Headless Shell</div>
-    </div>
-    <div class="stat">
-      <div class="stat-label">1Password vault</div>
-      <div class="stat-val" id="stat-vault">Not connected</div>
-      <div class="stat-sub" id="stat-vault-sub">0 saved credentials</div>
-    </div>
-    <div class="stat">
-      <div class="stat-label">Session handoff</div>
-      <div class="stat-val" id="stat-sync">Not configured</div>
-      <div class="stat-sub" id="stat-sync-sub">Cookies, localStorage, and open tabs</div>
-    </div>
-  </div>
+  <section id="view-setup">
+    <h1>Sign in to 1Password</h1>
+    <p class="lead">Sign in once. Surf handles your passwords, Chrome migration, and session sync automatically.</p>
+    <button type="button" class="primary-btn" id="btn-signin">Sign in to 1Password</button>
+    <button type="button" class="secondary-btn hidden" id="btn-import-found">Import Chrome passwords found in Downloads</button>
+    <div class="status" id="setup-status"></div>
 
-  <section class="card">
-    <div class="card-head">
-      <div>
-        <div class="step-tag">Step 1</div>
-        <h2>Connect 1Password vault</h2>
+    <details>
+      <summary>Already have a 1Password token or CSV?</summary>
+      <div class="adv">
+        <input id="adv-token" type="password" placeholder="1Password Service Account Token (optional)">
+        <button type="button" class="secondary-btn" id="btn-save-token" style="margin-top:0">Connect with token</button>
+        <input id="adv-csv" type="file" accept=".csv,text/csv">
       </div>
-      <span class="pill" id="step1-pill">Pending</span>
-    </div>
-    <p class="hint">Agents talk only to Surf. Surf reads credentials from your scoped 1Password vault or local encrypted vault on demand.</p>
-    <form id="vault-form">
-      <div class="row">
-        <div>
-          <label for="v-email">Google account email</label>
-          <input id="v-email" name="email" type="email" placeholder="asharibhashmi7@gmail.com">
-        </div>
-        <div>
-          <label for="v-vault">1Password vault name</label>
-          <input id="v-vault" name="vault" type="text" value="SurfAgents">
-        </div>
-        <div>
-          <label for="v-mode">Vault backend</label>
-          <select id="v-mode" name="mode">
-            <option value="sdk">1Password SDK (Service Account)</option>
-            <option value="cli">1Password CLI (op)</option>
-            <option value="local">Local Encrypted Vault (offline)</option>
-          </select>
-        </div>
-      </div>
-      <div class="row">
-        <div>
-          <label for="v-token">1Password Service Account Token (optional if OP_SERVICE_ACCOUNT_TOKEN is set)</label>
-          <input id="v-token" name="token" type="password" placeholder="ops_...">
-        </div>
-      </div>
-      <div class="actions">
-        <button type="submit">Save 1Password setup</button>
-      </div>
-      <div class="msg" id="vault-msg"></div>
-    </form>
+    </details>
   </section>
 
-  <section class="card">
-    <div class="card-head">
-      <div>
-        <div class="step-tag">Step 2</div>
-        <h2>Import passwords from Chrome</h2>
-      </div>
-      <span class="pill" id="step2-pill">Optional</span>
-    </div>
-    <p class="hint">In Chrome, open <code>chrome://password-manager/settings</code>, click <strong>Export passwords</strong>, then drop the exported <code>Chrome Passwords.csv</code> file here. Surf parses and imports every entry straight into your vault.</p>
-    <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Upload Chrome Passwords CSV">
-      <strong>Drop Chrome Passwords.csv here</strong> or click to browse
-      <input id="csv-input" type="file" accept=".csv,text/csv" hidden>
-    </div>
-    <div class="msg" id="csv-msg"></div>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <div>
-        <div class="step-tag">Step 3</div>
-        <h2>Encrypted session sync for new PC handoff</h2>
-      </div>
-      <span class="pill" id="step3-pill">Optional</span>
-    </div>
-    <p class="hint">Syncs encrypted cookies, <code>localStorage</code>, and open tabs using a master key pulled from your vault so signing in on a new PC restores the exact browser state.</p>
-    <form id="sync-form">
-      <div class="row">
-        <div>
-          <label for="s-backend">Sync backend</label>
-          <select id="s-backend" name="backend">
-            <option value="supabase">Supabase</option>
-            <option value="http">HTTP store</option>
-            <option value="local">Local synced folder</option>
-          </select>
-        </div>
-        <div>
-          <label for="s-url">Supabase URL, HTTP URL, or folder path</label>
-          <input id="s-url" name="url" type="text" placeholder="https://xyz.supabase.co">
-        </div>
-        <div>
-          <label for="s-key">API key or token (if remote)</label>
-          <input id="s-key" name="key" type="password" placeholder="eyJ...">
-        </div>
-      </div>
-      <div class="actions">
-        <button type="submit">Enable encrypted sync</button>
-        <button type="button" class="secondary" id="engine-btn">Engine mode: auto</button>
-      </div>
-      <div class="msg" id="sync-msg"></div>
+  <section id="view-ready" class="hidden">
+    <h1>Surf</h1>
+    <form class="search-form" id="go-form">
+      <input id="go-url" type="text" placeholder="Enter a URL or search..." autocomplete="off">
     </form>
+    <div class="pills">
+      <span class="pill ok" id="pill-vault">1Password connected</span>
+      <span class="pill" id="pill-engine">engine: auto</span>
+      <span class="pill" id="pill-sync">sync: on</span>
+    </div>
+    <div class="status" id="ready-status"></div>
   </section>
 </main>
 <script>
 const NONCE = ${safeNonce};
-async function api(path, opts = {}) {
-  const r = await fetch(path, {
-    ...opts,
-    headers: { 'x-surf-setup': NONCE, ...(opts.headers || {}) }
-  });
+async function api(p, opts = {}) {
+  const r = await fetch(p, { ...opts, headers: { 'x-surf-setup': NONCE, ...(opts.headers || {}) } });
   const data = await r.json();
   if (!r.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + r.status));
   return data;
 }
 
 async function refresh() {
-  try {
-    const s = await api('/setup/api/state');
-    const v = s.vault;
-    const e = s.engine;
-    const sy = s.sync;
+  const s = await api('/setup/api/state');
+  const setupEl = document.getElementById('view-setup');
+  const readyEl = document.getElementById('view-ready');
 
-    document.getElementById('stat-engine').textContent = e.mode;
-    document.getElementById('stat-engine-sub').textContent =
-      'HTTP ' + e.tiers.http.hits + ' hits | LP ' + (e.tiers.lightpanda.available ? 'ready' : 'off') + ' | Shell ' + (e.tiers.headlessShell.available ? 'ready' : 'lean chrome');
-
-    document.getElementById('stat-vault').textContent = v.configured ? (v.vault + ' (' + v.mode + ')') : 'Not connected';
-    document.getElementById('stat-vault-sub').textContent = v.items + ' saved items' + (v.email ? ' | ' + v.email : '');
-
-    document.getElementById('stat-sync').textContent = sy.configured ? (sy.backend || 'active') : 'Not configured';
-    document.getElementById('stat-sync-sub').textContent = sy.configured ? ('last push: ' + sy.lastPush) : 'Set up below for new-PC handoff';
-
-    const pill = document.getElementById('status-pill');
-    const s1 = document.getElementById('step1-pill');
-    if (v.configured) {
-      pill.textContent = 'Ready';
-      pill.className = 'pill ready';
-      s1.textContent = 'Connected';
-      s1.className = 'pill ready';
-      document.getElementById('page-title').textContent = 'Surf Home';
-      document.getElementById('page-sub').textContent = '1Password is connected. Your agents and browser share one fast runtime.';
-    } else {
-      pill.textContent = 'Setup required';
-      pill.className = 'pill setup';
-      s1.textContent = 'Pending';
-      s1.className = 'pill setup';
-    }
-    if (v.importedCount > 0) {
-      const s2 = document.getElementById('step2-pill');
-      s2.textContent = v.importedCount + ' imported';
-      s2.className = 'pill ready';
-    }
-    if (sy.configured) {
-      const s3 = document.getElementById('step3-pill');
-      s3.textContent = 'Enabled';
-      s3.className = 'pill ready';
-    }
-    if (v.email && !document.getElementById('v-email').value) document.getElementById('v-email').value = v.email;
-    if (v.vault) document.getElementById('v-vault').value = v.vault;
-    if (v.mode && v.mode !== 'unconfigured') document.getElementById('v-mode').value = v.mode;
-    document.getElementById('engine-btn').textContent = 'Engine mode: ' + e.mode;
-  } catch (err) {
-    console.error(err);
+  if (s.vault.configured) {
+    setupEl.classList.add('hidden');
+    readyEl.classList.remove('hidden');
+    document.getElementById('pill-vault').textContent = '1Password: ' + s.vault.items + ' logins';
+    document.getElementById('pill-engine').textContent = 'engine: ' + s.engine.mode;
+    document.getElementById('pill-sync').textContent = 'sync: ' + (s.sync.configured ? s.sync.backend : 'local');
+    return;
   }
+
+  setupEl.classList.remove('hidden');
+  readyEl.classList.add('hidden');
+  const impBtn = document.getElementById('btn-import-found');
+  if (s.chromeCsvFound) impBtn.classList.remove('hidden');
+  else impBtn.classList.add('hidden');
 }
 
-document.getElementById('vault-form').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const msg = document.getElementById('vault-msg');
-  msg.className = 'msg';
-  msg.textContent = 'Saving...';
+document.getElementById('btn-signin').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-signin');
+  const st = document.getElementById('setup-status');
+  btn.disabled = true;
+  st.className = 'status';
+  st.textContent = 'Connecting to 1Password...';
+  try {
+    const res = await api('/setup/api/connect-1password', { method: 'POST' });
+    if (res.connected) {
+      st.className = 'status ok';
+      st.textContent = res.imported ? ('Connected and imported ' + res.imported + ' Chrome passwords.') : 'Connected.';
+      await refresh();
+    } else if (res.signInUrl) {
+      st.textContent = 'Opening 1Password sign in...';
+      window.location.href = res.signInUrl;
+    }
+  } catch (e) {
+    st.className = 'status err';
+    st.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btn-import-found').addEventListener('click', async () => {
+  const st = document.getElementById('setup-status');
+  st.className = 'status';
+  st.textContent = 'Importing Chrome passwords...';
+  try {
+    const res = await api('/setup/api/auto-import-chrome', { method: 'POST' });
+    st.className = 'status ok';
+    st.textContent = 'Imported ' + res.imported + ' logins into Surf.';
+    await refresh();
+  } catch (e) {
+    st.className = 'status err';
+    st.textContent = e.message;
+  }
+});
+
+document.getElementById('btn-save-token').addEventListener('click', async () => {
+  const token = document.getElementById('adv-token').value.trim();
+  const st = document.getElementById('setup-status');
+  if (!token) return;
   try {
     await api('/setup/api/vault', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        email: document.getElementById('v-email').value,
-        vault: document.getElementById('v-vault').value,
-        mode: document.getElementById('v-mode').value,
-        token: document.getElementById('v-token').value || undefined,
-      })
+      body: JSON.stringify({ mode: 'sdk', token }),
     });
-    document.getElementById('v-token').value = '';
-    msg.className = 'msg ok';
-    msg.textContent = 'Saved. 1Password is now wired into Surf.';
+    document.getElementById('adv-token').value = '';
     await refresh();
   } catch (e) {
-    msg.className = 'msg err';
-    msg.textContent = e.message;
+    st.className = 'status err';
+    st.textContent = e.message;
   }
 });
 
-const dz = document.getElementById('dropzone');
-const inp = document.getElementById('csv-input');
-async function handleCsvFile(file) {
+document.getElementById('adv-csv').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
   if (!file) return;
-  const msg = document.getElementById('csv-msg');
-  msg.className = 'msg';
-  msg.textContent = 'Importing ' + file.name + '...';
+  const st = document.getElementById('setup-status');
   try {
-    const csv = await file.text();
     const res = await api('/setup/api/import-chrome', {
       method: 'POST',
       headers: { 'content-type': 'text/plain; charset=utf-8' },
-      body: csv,
+      body: await file.text(),
     });
-    msg.className = 'msg ok';
-    msg.textContent = 'Imported ' + res.imported + ' logins (' + res.pushedTo1Password + ' pushed to 1Password) in ' + res.ms + 'ms.';
+    st.className = 'status ok';
+    st.textContent = 'Imported ' + res.imported + ' logins.';
     await refresh();
   } catch (e) {
-    msg.className = 'msg err';
-    msg.textContent = e.message;
+    st.className = 'status err';
+    st.textContent = e.message;
   }
-}
-dz.addEventListener('click', () => inp.click());
-dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inp.click(); } });
-inp.addEventListener('change', () => handleCsvFile(inp.files[0]));
-dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('over'); });
-dz.addEventListener('dragleave', () => dz.classList.remove('over'));
-dz.addEventListener('drop', (e) => {
-  e.preventDefault();
-  dz.classList.remove('over');
-  handleCsvFile(e.dataTransfer.files[0]);
 });
 
-document.getElementById('sync-form').addEventListener('submit', async (ev) => {
+document.getElementById('go-form').addEventListener('submit', (ev) => {
   ev.preventDefault();
-  const msg = document.getElementById('sync-msg');
-  msg.className = 'msg';
-  msg.textContent = 'Configuring sync...';
-  try {
-    const backend = document.getElementById('s-backend').value;
-    const url = document.getElementById('s-url').value.trim();
-    const key = document.getElementById('s-key').value.trim();
-    await api('/setup/api/sync', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ backend, url: backend === 'local' ? undefined : url, dir: backend === 'local' ? url : undefined, key: key || undefined })
-    });
-    msg.className = 'msg ok';
-    msg.textContent = 'Encrypted session sync enabled with key from your vault.';
-    await refresh();
-  } catch (e) {
-    msg.className = 'msg err';
-    msg.textContent = e.message;
-  }
-});
-
-const MODES = ['auto', 'http', 'lightpanda', 'shell', 'chrome'];
-document.getElementById('engine-btn').addEventListener('click', async () => {
-  const cur = document.getElementById('stat-engine').textContent.trim();
-  const next = MODES[(MODES.indexOf(cur) + 1) % MODES.length];
-  await api('/setup/api/engine', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ mode: next })
-  });
-  await refresh();
+  const q = document.getElementById('go-url').value.trim();
+  if (!q) return;
+  if (/^https?:\/\//i.test(q)) window.location.href = q;
+  else if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(q)) window.location.href = 'https://' + q;
+  else window.location.href = 'https://www.google.com/search?q=' + encodeURIComponent(q);
 });
 
 refresh();
@@ -560,7 +388,6 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
   const u = new URL(req.url || '/', 'http://127.0.0.1');
   const pathname = u.pathname;
 
-  // Main HTML page: requires ?k=<nonce> so random sites cannot probe or frame it.
   if (pathname === '/setup' && req.method === 'GET') {
     if (u.searchParams.get('k') !== nonce) {
       res.writeHead(403, { 'content-type': 'text/plain' });
@@ -580,7 +407,6 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
 
   if (!pathname.startsWith('/setup/api/')) return false;
 
-  // API routes require exact x-surf-setup header matching the daemon nonce.
   if (req.headers['x-surf-setup'] !== nonce) {
     json(res, 403, { ok: false, error: 'forbidden' });
     return true;
@@ -592,13 +418,59 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
         vaultStatus(home),
         syncStatus({ home, offline: true }),
       ]);
-      json(res, 200, { ok: true, vault, sync, engine: getEngine(home).status() });
+      json(res, 200, {
+        ok: true,
+        vault,
+        sync,
+        engine: getEngine(home).status(),
+        chromeCsvFound: !!findChromeExportCsv(),
+      });
+      return true;
+    }
+
+    // One-click 1Password connect: auto-detects OP_SERVICE_ACCOUNT_TOKEN or signed-in `op` CLI,
+    // auto-imports Chrome Passwords.csv from Downloads if present, and auto-enables sync key.
+    // If not signed in yet, returns https://my.1password.com/signin so the browser signs in directly.
+    if (pathname === '/setup/api/connect-1password' && req.method === 'POST') {
+      const hasEnvToken = !!process.env.OP_SERVICE_ACCOUNT_TOKEN;
+      const cli = hasEnvToken ? { signedIn: false } : detect1PasswordCli();
+
+      if (hasEnvToken || cli.signedIn) {
+        const cfg = configureVault({
+          mode: hasEnvToken ? 'sdk' : 'cli',
+          email: cli.email || undefined,
+        }, home);
+        let imported = 0;
+        const csv = findChromeExportCsv();
+        if (csv) {
+          const imp = await importChromeCsv(csv, { home }).catch(() => null);
+          if (imp?.imported) imported = imp.imported;
+        }
+        await getSyncPassphrase(home).catch(() => null);
+        json(res, 200, { ok: true, connected: true, mode: cfg.mode, email: cfg.email, imported });
+        return true;
+      }
+
+      json(res, 200, {
+        ok: true,
+        connected: false,
+        signInUrl: 'https://my.1password.com/signin',
+      });
+      return true;
+    }
+
+    if (pathname === '/setup/api/auto-import-chrome' && req.method === 'POST') {
+      const csv = findChromeExportCsv();
+      if (!csv) throw new Error('No Chrome Passwords.csv found in Downloads.');
+      const resImport = await importChromeCsv(csv, { home });
+      json(res, 200, resImport);
       return true;
     }
 
     if (pathname === '/setup/api/vault' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req, 64 * 1024) || '{}');
       const cfg = configureVault(body, home);
+      await getSyncPassphrase(home).catch(() => null);
       json(res, 200, { ok: true, configured: cfg.configured, mode: cfg.mode, vault: cfg.vault, email: cfg.email });
       return true;
     }
@@ -613,7 +485,7 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
     if (pathname === '/setup/api/sync' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req, 64 * 1024) || '{}');
       const passphrase = body.passphrase || await getSyncPassphrase(home);
-      if (!passphrase) throw new Error('Connect 1Password in Step 1 first so Surf can generate and store your sync key.');
+      if (!passphrase) throw new Error('Sign in to 1Password first.');
       const resSync = configureSync({ ...body, passphrase, home });
       json(res, 200, resSync);
       return true;
