@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HOME } from './paths.js';
-import { vaultStatus, configureVault, importChromeCsv, getSyncPassphrase, detectBitwardenCli } from './onepassword.js';
+import { vaultStatus, configureVault, importChromeCsv, getSyncPassphrase, detectBitwardenCli, findBwBinary } from './onepassword.js';
 import { getEngine, setEngineMode } from './engine.js';
 import { syncStatus, configureSync } from './sync.js';
 
@@ -58,19 +58,33 @@ function findChromeExportCsv() {
   }
 }
 
-// Try to detect an active 1Password session (env token or `op` CLI desktop integration).
-function detect1PasswordCli() {
-  try {
-    const out = execFileSync('op', ['whoami', '--format', 'json'], {
-      encoding: 'utf8',
-      timeout: 4000,
-      windowsHide: true,
-    });
-    const who = JSON.parse(out || '{}');
-    return { signedIn: true, email: who.email || '', account: who.url || '' };
-  } catch {
-    return { signedIn: false };
+// Sign in or unlock Bitwarden via bundled bw.exe using --passwordenv so the password never touches argv.
+function bwSignIn({ email, password, code }) {
+  const bin = findBwBinary();
+  const isWin = process.platform === 'win32';
+  const isCmd = isWin && /\.cmd$/i.test(bin);
+  const run = (args, extraEnv = {}) => execFileSync(
+    isCmd ? 'cmd.exe' : bin,
+    isCmd ? ['/d', '/s', '/c', bin, ...args] : args,
+    { encoding: 'utf8', timeout: 20000, windowsHide: true, env: { ...process.env, ...extraEnv } }
+  ).trim();
+
+  const st = detectBitwardenCli();
+  if (st.unlocked && process.env.BW_SESSION) return { session: process.env.BW_SESSION, email: st.email || email };
+
+  // If already logged into this email, just unlock; otherwise log out first if switching accounts.
+  if (st.status === 'locked' && (!email || st.email.toLowerCase() === email.toLowerCase())) {
+    const session = run(['unlock', '--passwordenv', 'BW_PASSWORD', '--raw'], { BW_PASSWORD: password });
+    return { session, email: st.email || email };
   }
+  if (st.status === 'locked' || st.status === 'unlocked') {
+    try { run(['logout']); } catch {}
+  }
+
+  const args = ['login', email, '--passwordenv', 'BW_PASSWORD', '--raw'];
+  if (code) args.push('--method', '0', '--code', String(code).trim());
+  const session = run(args, { BW_PASSWORD: password });
+  return { session, email };
 }
 
 function renderHtml(nonce) {
@@ -213,6 +227,36 @@ function renderHtml(nonce) {
     font-family: var(--mono);
     font-size: 12px;
   }
+  .field {
+    width: 100%;
+    padding: 11px 13px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 14px;
+  }
+  .field:focus { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .small-link {
+    display: inline-block;
+    margin-top: 14px;
+    font-size: 13px;
+    color: var(--muted);
+    text-decoration: underline;
+  }
+  .small-link:hover { color: var(--ink); }
+  .meta-row button.link-btn {
+    border: none;
+    background: none;
+    padding: 0;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 12px;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .meta-row button.link-btn:hover { color: var(--ink); }
   .hidden { display: none; }
 </style>
 </head>
@@ -222,19 +266,16 @@ function renderHtml(nonce) {
 
   <section id="view-setup">
     <h1>Sign in to Bitwarden</h1>
-    <p class="lead">Free password sync across every device. Sign in once and Surf handles your logins, Chrome import, and session sync.</p>
-    <button type="button" class="primary-btn" id="btn-signin">Sign in to Bitwarden</button>
+    <p class="lead">Free password sync across all your devices. Sign in once and Surf handles the rest.</p>
+    <form id="bw-form">
+      <input class="field" id="bw-email" type="email" placeholder="Bitwarden email" autocomplete="email" required>
+      <input class="field" id="bw-pass" type="password" placeholder="Master password" autocomplete="current-password" required>
+      <input class="field hidden" id="bw-code" type="text" inputmode="numeric" placeholder="6-digit 2FA code" autocomplete="one-time-code">
+      <button type="submit" class="primary-btn" id="btn-signin">Sign in to Bitwarden</button>
+    </form>
+    <a class="small-link" href="https://vault.bitwarden.com/#/register">Create a free Bitwarden account</a>
     <button type="button" class="secondary-btn hidden" id="btn-import-found">Import Chrome passwords from Downloads</button>
     <div class="status" id="setup-status"></div>
-
-    <details>
-      <summary>Use a Bitwarden session key or CSV file instead</summary>
-      <div class="adv">
-        <input id="adv-token" type="password" placeholder="BW_SESSION key (optional)">
-        <button type="button" class="secondary-btn" id="btn-save-token" style="margin-top:0">Connect with session key</button>
-        <input id="adv-csv" type="file" accept=".csv,text/csv">
-      </div>
-    </details>
   </section>
 
   <section id="view-ready" class="hidden">
@@ -244,7 +285,8 @@ function renderHtml(nonce) {
     <div class="meta-row">
       <span class="ok" id="pill-vault">Bitwarden</span>
       <span id="pill-engine">engine: auto</span>
-      <span id="pill-sync">sync: local</span>
+      <button type="button" class="link-btn" id="btn-ready-import">Import Chrome passwords</button>
+      <input id="ready-csv" type="file" accept=".csv,text/csv" hidden>
     </div>
     <div class="status" id="ready-status"></div>
   </section>
@@ -266,9 +308,8 @@ async function refresh() {
   if (s.vault.configured) {
     setupEl.classList.add('hidden');
     readyEl.classList.remove('hidden');
-    document.getElementById('pill-vault').textContent = (s.vault.mode === 'sdk' || s.vault.mode === 'cli' ? '1Password' : 'Bitwarden') + ': ' + s.vault.items + ' logins';
+    document.getElementById('pill-vault').textContent = 'Bitwarden: ' + s.vault.items + ' logins';
     document.getElementById('pill-engine').textContent = 'engine: ' + s.engine.mode;
-    document.getElementById('pill-sync').textContent = 'sync: ' + (s.sync.configured ? s.sync.backend : 'local');
     return;
   }
 
@@ -279,25 +320,37 @@ async function refresh() {
   else impBtn.classList.add('hidden');
 }
 
-document.getElementById('btn-signin').addEventListener('click', async () => {
+document.getElementById('bw-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
   const btn = document.getElementById('btn-signin');
   const st = document.getElementById('setup-status');
+  const email = document.getElementById('bw-email').value.trim();
+  const password = document.getElementById('bw-pass').value;
+  const code = document.getElementById('bw-code').value.trim();
   btn.disabled = true;
   st.className = 'status';
-  st.textContent = 'Connecting to Bitwarden...';
+  st.textContent = 'Signing in to Bitwarden...';
   try {
-    const res = await api('/setup/api/connect-bitwarden', { method: 'POST' });
-    if (res.connected) {
-      st.className = 'status ok';
-      st.textContent = res.imported ? ('Connected and imported ' + res.imported + ' Chrome passwords.') : 'Connected.';
-      await refresh();
-    } else if (res.signInUrl) {
-      st.textContent = 'Opening Bitwarden...';
-      window.location.href = res.signInUrl;
-    }
+    const res = await api('/setup/api/bw-login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password, code: code || undefined }),
+    });
+    document.getElementById('bw-pass').value = '';
+    document.getElementById('bw-code').value = '';
+    st.className = 'status ok';
+    st.textContent = res.imported ? ('Signed in and imported ' + res.imported + ' Chrome passwords.') : 'Signed in.';
+    await refresh();
   } catch (e) {
-    st.className = 'status err';
-    st.textContent = e.message;
+    if (/two-step|2fa|authenticator|code/i.test(e.message)) {
+      document.getElementById('bw-code').classList.remove('hidden');
+      document.getElementById('bw-code').focus();
+      st.className = 'status';
+      st.textContent = 'Enter your 6-digit 2FA code and click Sign in again.';
+    } else {
+      st.className = 'status err';
+      st.textContent = e.message;
+    }
   } finally {
     btn.disabled = false;
   }
@@ -310,7 +363,7 @@ document.getElementById('btn-import-found').addEventListener('click', async () =
   try {
     const res = await api('/setup/api/auto-import-chrome', { method: 'POST' });
     st.className = 'status ok';
-    st.textContent = 'Imported ' + res.imported + ' logins into Surf.';
+    st.textContent = 'Imported ' + res.imported + ' logins.';
     await refresh();
   } catch (e) {
     st.className = 'status err';
@@ -318,28 +371,15 @@ document.getElementById('btn-import-found').addEventListener('click', async () =
   }
 });
 
-document.getElementById('btn-save-token').addEventListener('click', async () => {
-  const token = document.getElementById('adv-token').value.trim();
-  const st = document.getElementById('setup-status');
-  if (!token) return;
-  try {
-    await api('/setup/api/vault', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'bitwarden', bwSession: token }),
-    });
-    document.getElementById('adv-token').value = '';
-    await refresh();
-  } catch (e) {
-    st.className = 'status err';
-    st.textContent = e.message;
-  }
+document.getElementById('btn-ready-import').addEventListener('click', () => {
+  document.getElementById('ready-csv').click();
 });
-
-document.getElementById('adv-csv').addEventListener('change', async (ev) => {
+document.getElementById('ready-csv').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];
   if (!file) return;
-  const st = document.getElementById('setup-status');
+  const st = document.getElementById('ready-status');
+  st.className = 'status';
+  st.textContent = 'Importing Chrome passwords...';
   try {
     const res = await api('/setup/api/import-chrome', {
       method: 'POST',
@@ -426,9 +466,24 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
       return true;
     }
 
-    // One-click Bitwarden connect: auto-detects BW_SESSION or unlocked `bw` CLI,
-    // auto-imports Chrome Passwords.csv from Downloads if present, and sets up sync key.
-    // Otherwise opens Bitwarden web vault so the user signs in directly.
+    // Zero-terminal Bitwarden login right from the homescreen UI.
+    if (pathname === '/setup/api/bw-login' && req.method === 'POST') {
+      const body = JSON.parse(await readBody(req, 16 * 1024) || '{}');
+      if (!body.email || !body.password) throw new Error('Enter your Bitwarden email and master password.');
+      const resBw = bwSignIn({ email: body.email, password: body.password, code: body.code });
+      const cfg = configureVault({ mode: 'bitwarden', email: resBw.email, bwSession: resBw.session }, home);
+      let imported = 0;
+      const csv = findChromeExportCsv();
+      if (csv) {
+        const imp = await importChromeCsv(csv, { home }).catch(() => null);
+        if (imp?.imported) imported = imp.imported;
+      }
+      await getSyncPassphrase(home).catch(() => null);
+      json(res, 200, { ok: true, connected: true, email: cfg.email, imported });
+      return true;
+    }
+
+    // One-click Bitwarden connect: auto-detects BW_SESSION or unlocked `bw` CLI.
     if (pathname === '/setup/api/connect-bitwarden' && req.method === 'POST') {
       const hasEnvSession = !!process.env.BW_SESSION;
       const bw = detectBitwardenCli(process.env.BW_SESSION || '');
