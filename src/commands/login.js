@@ -17,7 +17,8 @@ import { cookieState } from '../sites.js';
 import { registry, BLOCKERS, sleep, race, shortUrl, oneLine } from './shared.js';
 import { LOOK, entryFor, ready, personActive, jar, captureQr, qrLine } from './auth.js';
 import { HOME } from '../paths.js';
-import { lookupCredential } from '../onepassword.js';
+import { lookupCredential, registerRedactedSecret } from '../onepassword.js';
+import { target } from './shared.js';
 import { scrub, readSecret } from './act.js';
 
 // In the page's main world, after a snapshot: the refs of the sign-in controls.
@@ -109,11 +110,15 @@ export async function loginFlow(s, site, f) {
       if (!email && cred.username) email = cred.username;
       if (cred.password) {
         secret = cred.password;
+        registerRedactedSecret(cred.password);
         tempSecretFile = path.join(HOME, `.op-secret-${process.pid}-${Date.now()}.tmp`);
         fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
         fs.writeFileSync(tempSecretFile, cred.password, { mode: 0o600 });
       }
-      if (!otpCode && cred.totp) otpCode = cred.totp;
+      if (!otpCode && cred.totp) {
+        otpCode = cred.totp;
+        registerRedactedSecret(cred.totp);
+      }
     }
   }
   const secretFilePath = f['secret-file'] !== undefined ? f['secret-file'] : tempSecretFile;
@@ -153,7 +158,8 @@ export async function loginFlow(s, site, f) {
         if (i.refs.id && email && !done.id) { done.id = true; await registry.fill(s, [i.refs.id, email], {}); steps.push(`filled the email into ${i.refs.id}${vaultSource && !f.email ? ' from 1Password' : ''}`); }
         done.pw = true;
         await registry.fill(s, [i.refs.password], { 'secret-file': secretFilePath });
-        steps.push(`filled the password into ${i.refs.password}${vaultSource ? ' from 1Password' : ' from the secret file'}`);
+        await target(s, i.refs.password, {}).then((el) => el.evaluate((e) => e.setAttribute('data-surf-redacted', '1'))).catch(() => {});
+        steps.push(`filled the password into ${i.refs.password}${vaultSource ? ` from ${vaultSource} (redacted)` : ' from the secret file'}`);
         await submit(s, i, i.refs.password);
         steps.push(`submitted${i.refs.submit ? ` with ${i.refs.submit}` : ' with Enter'}`);
         i = await after(s, page, entry, i);

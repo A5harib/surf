@@ -269,7 +269,7 @@ function engine([o, root]) {
     if (tag === 'input' || tag === 'textarea') {
       const ty = el.type;
       if (ty === 'checkbox' || ty === 'radio') s += el.checked ? ' [checked]' : ' [unchecked]';
-      else if (ty === 'password') s += el.value ? ' value=•••' : '';
+      else if (ty === 'password' || el.hasAttribute('data-surf-redacted')) s += el.value ? ' value=•••' : '';
       else if (el.value && !['submit', 'button', 'reset', 'image', 'file'].includes(ty)) s += ` value="${clean(el.value, 60)}"`;
       if (el.placeholder && norm(el.placeholder) !== norm(nm)) s += ` placeholder="${clean(el.placeholder, 40)}"`;
       if (ty === 'file') {

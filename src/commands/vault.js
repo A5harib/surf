@@ -5,9 +5,10 @@
 //   surf vault lookup <domain>
 //   surf setup   (opens the local Setup Homescreen in a visible window, or prints its URL)
 import { HOME } from '../paths.js';
-import { vaultStatus, configureVault, importChromeCsv, lookupCredential } from '../onepassword.js';
+import { vaultStatus, configureVault, importChromeCsv, lookupCredential, registerRedactedSecret } from '../onepassword.js';
+import { target } from './shared.js';
 
-const USAGE = 'usage: surf vault status | setup [--vault name] [--email addr] [--token-env ENV] [--mode sdk|cli|local] | import-chrome <csv-path> | lookup <domain>';
+const USAGE = 'usage: surf vault status | setup [--vault name] [--email addr] [--token-env ENV] [--mode bitwarden|sdk|cli|local] | import-chrome <csv-path> | lookup <domain> | fill <target> <domain> [password|username|totp]';
 
 export const commands = {
   async vault(s, [sub = 'status', ...rest], f) {
@@ -52,6 +53,25 @@ export const commands = {
       const safe = { found: true, source: hit.source, title: hit.title, url: hit.url, username: hit.username, hasPassword: !!hit.password, hasTotp: !!hit.totp };
       if (f.json) return safe;
       return `found (${hit.source}): ${hit.title} | username=${hit.username || '(none)'} | password=${hit.password ? 'set' : 'none'} | totp=${hit.totp ? 'ready' : 'none'}`;
+    }
+
+    if (sub === 'fill') {
+      const [ref, domain, field = 'password'] = rest;
+      if (!ref || !domain) throw new Error('usage: surf vault fill <target> <domain> [password|username|totp]');
+      const cred = await lookupCredential(domain, HOME);
+      if (!cred) throw new Error(`no saved credential for ${domain}`);
+      const kind = String(field).toLowerCase();
+      const val = kind === 'username' || kind === 'email' ? cred.username : kind === 'totp' || kind === 'otp' ? cred.totp : cred.password;
+      if (!val) throw new Error(`saved credential for ${domain} has no ${kind}`);
+      if (kind !== 'username' && kind !== 'email') registerRedactedSecret(val);
+      await s.ensure();
+      const el = await target(s, ref, f);
+      await el.fill(val);
+      if (kind !== 'username' && kind !== 'email') {
+        await el.evaluate((e) => { e.setAttribute('data-surf-redacted', '1'); }).catch(() => {});
+      }
+      if (f.enter) await el.press('Enter').catch(() => {});
+      return `pasted ${kind} from ${cred.source} into ${ref} (field redacted)`;
     }
 
     throw new Error(USAGE);

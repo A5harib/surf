@@ -259,11 +259,28 @@ async function main() {
     assert.ok(!lookRes.out.includes('gh_pass_1'), 'vault lookup must never leak raw password');
     ok(`vault lookup found GitHub credential without leaking password (${lookupMs}ms)`);
 
-    // 7. Automatic `surf login` using 1Password vault with ZERO --email or --secret-file flags!
+    // 7. Secret-blind paste (`surf vault fill`): agent pastes password and CANNOT read it back via snap, get value, or eval!
+    await execCli(hBench, ['open', `${site.url}/login`, '--snap']);
+    const fillRes = await execCli(hBench, ['vault', 'fill', '@e2', '127.0.0.1', 'password']);
+    assert.equal(fillRes.code, 0, fillRes.err);
+    assert.match(fillRes.out, /pasted password.*redacted/i);
+    assert.ok(!fillRes.out.includes('SuperSecret123'), 'vault fill must never print password');
+
+    const snapAfter = await execCli(hBench, ['snap']);
+    assert.ok(!snapAfter.out.includes('SuperSecret123'), 'snap must never expose pasted password');
+
+    const getVal = await execCli(hBench, ['get', 'value', '@e2']);
+    assert.equal(getVal.out, '[redacted]', 'get value on redacted field must return [redacted]');
+
+    const evalVal = await execCli(hBench, ['eval', "document.querySelector('input[type=password]').value"]);
+    assert.ok(!evalVal.out.includes('SuperSecret123'), 'eval must never leak pasted password');
+    ok('secret-blind vault fill blocks reading pasted password via snap, get value, and eval');
+
+    // 8. Automatic `surf login` using vault with ZERO --email or --secret-file flags!
     const loginRes = await execCli(hBench, ['login', `${site.url}/login`]);
     assert.equal(loginRes.code, 0, loginRes.err);
     assert.match(loginRes.out, /signed in|Welcome back/i);
-    assert.match(loginRes.out, /from 1Password/);
+    assert.match(loginRes.out, /redacted/i);
     assert.ok(!loginRes.out.includes('SuperSecret123'), 'login output must never leak password');
     ok('surf login auto-filled email and password from vault with zero extra flags');
 
@@ -313,7 +330,7 @@ async function main() {
     for (const h of homes) killHome(h);
     await site.close();
     await cluster.close();
-    fs.rmSync(baseTmp, { recursive: true, force: true });
+    try { fs.rmSync(baseTmp, { recursive: true, force: true }); } catch {}
   }
 }
 

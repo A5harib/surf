@@ -6,3 +6,5 @@ test/stealth/out/
 
 # Browser profiles, cookies, logins, sync credentials, and per-run daemon state stay local and NEVER enter git.
 home/
+bin/bw.exe
+bin/bw

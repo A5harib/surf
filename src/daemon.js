@@ -11,6 +11,7 @@ import { Agents, AGENT_RE } from './multi.js';
 import { SPEC_HASH } from './spec.js';
 import { pipePathFor, cleanupStaleSocket, removeSocket, isLocalIpc } from './ipc.js';
 import { emit, handleEvents, closeAll as closeAllEvents } from './events.js';
+import { scrubRedactedSecrets } from './onepassword.js';
 
 const stamp = () => `[${new Date().toISOString()}]`;
 const alive = (pid) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -548,9 +549,10 @@ async function execAll(cmds, s = session, opts = {}) {
       if (!cm.NO_BROWSER.has(canon)) crashTimes = [];
 
       const ms = Date.now() - t0;
-      const r = { ok: true, out, ms };
+      const safeOut = scrubRedactedSecrets(out);
+      const r = { ok: true, out: safeOut, ms };
       const notice = session.takeNotice();
-      if (notice) r.notice = notice; // clients may print this on stderr; kept out of `out` so scripts parsing it are unaffected
+      if (notice) r.notice = scrubRedactedSecrets(notice); // clients may print this on stderr; kept out of `out` so scripts parsing it are unaffected
       results.push(r);
       emit('command', { agent: s.agent || '', cmd: c.cmd, ok: true, ms });
     } catch (e) {
@@ -562,7 +564,7 @@ async function execAll(cmds, s = session, opts = {}) {
         if (work && c.cmd !== 'eval' && c.cmd !== 'js') await race(work, 1500);
         emit('timeout', { agent: s.agent || '', cmd: c.cmd, ms });
       }
-      let errMsg = (e?.message || String(e)).split('\n')[0];
+      let errMsg = scrubRedactedSecrets((e?.message || String(e)).split('\n')[0]);
       if (!c.flags?.['secret-file']) {
         const bundleMod = await loadMod('bundle', './bundle.js');
         if (bundleMod.writeBundle) {

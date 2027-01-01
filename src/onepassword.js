@@ -5,7 +5,39 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { HOME } from './paths.js';
+
+const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WIN = process.platform === 'win32';
+
+// ---- Daemon-wide secret redaction ------------------------------------------
+// Every password or TOTP pasted by Surf from Bitwarden/1Password is registered here
+// so no subsequent command (snap, html, text, eval, get value) can ever leak it back to an agent.
+const REDACTED_SECRETS = new Set();
+
+export function registerRedactedSecret(val) {
+  const s = String(val || '');
+  if (s.length >= 4) REDACTED_SECRETS.add(s);
+}
+
+export function scrubRedactedSecrets(value) {
+  if (!REDACTED_SECRETS.size || value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    let out = value;
+    for (const s of REDACTED_SECRETS) {
+      if (out.includes(s)) out = out.split(s).join('[redacted]');
+    }
+    return out;
+  }
+  if (Array.isArray(value)) return value.map(scrubRedactedSecrets);
+  if (typeof value === 'object') {
+    const o = {};
+    for (const [k, v] of Object.entries(value)) o[k] = scrubRedactedSecrets(v);
+    return o;
+  }
+  return value;
+}
 
 const ALG = 'aes-256-gcm';
 const DEFAULT_VAULT = 'SurfAgents';
@@ -202,10 +234,38 @@ async function resolveVaultId(client, vaultName) {
 }
 
 // ---- Bitwarden CLI (`bw`) helper -------------------------------------------
+// Resolves bundled @bitwarden/cli inside surf's own node_modules first so `bw` ships with surf.
+export function findBwBinary(home = HOME) {
+  const names = WIN ? ['bw.exe', 'bw.cmd', 'bw'] : ['bw'];
+  const candidates = [
+    path.join(PKG_ROOT, 'bin'),
+    path.join(PKG_ROOT, 'node_modules', '.bin'),
+    path.join(path.resolve(home), 'bin'),
+  ];
+  for (const dir of candidates) {
+    for (const n of names) {
+      const p = path.join(dir, n);
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return 'bw';
+}
+
+function runBw(args, { bwSession = '', timeout = 8000 } = {}) {
+  const bin = findBwBinary();
+  const env = bwSession ? { ...process.env, BW_SESSION: bwSession } : process.env;
+  const isCmd = WIN && /\.cmd$/i.test(bin);
+  return execFileSync(isCmd ? 'cmd.exe' : bin, isCmd ? ['/d', '/s', '/c', bin, ...args] : args, {
+    encoding: 'utf8',
+    timeout,
+    windowsHide: true,
+    env,
+  });
+}
 
 export function bwCliAvailable() {
   try {
-    execFileSync('bw', ['--version'], { stdio: 'ignore', timeout: 2000, windowsHide: true });
+    runBw(['--version'], { timeout: 3000 });
     return true;
   } catch {
     return false;
@@ -214,30 +274,24 @@ export function bwCliAvailable() {
 
 export function detectBitwardenCli(bwSession = '') {
   try {
-    const env = bwSession ? { ...process.env, BW_SESSION: bwSession } : process.env;
-    const out = execFileSync('bw', ['status'], { encoding: 'utf8', timeout: 4000, windowsHide: true, env });
+    const out = runBw(['status'], { bwSession, timeout: 4000 });
     const st = JSON.parse(out || '{}');
     return {
       installed: true,
+      binary: findBwBinary(),
       status: st.status || 'unauthenticated',
       unlocked: st.status === 'unlocked',
       email: st.userEmail || '',
     };
   } catch {
-    return { installed: false, status: 'missing', unlocked: false, email: '' };
+    return { installed: false, binary: null, status: 'missing', unlocked: false, email: '' };
   }
 }
 
 function bwCliLookup(domain, bwSession = '') {
   try {
-    const env = bwSession ? { ...process.env, BW_SESSION: bwSession } : process.env;
     const target = normalizeDomain(domain);
-    const out = execFileSync('bw', ['list', 'items', '--search', target], {
-      encoding: 'utf8',
-      timeout: 8000,
-      windowsHide: true,
-      env,
-    });
+    const out = runBw(['list', 'items', '--search', target], { bwSession, timeout: 8000 });
     const list = JSON.parse(out || '[]');
     const hit = list.find((i) => i.type === 1 && itemMatchesDomain({
       title: i.name,
@@ -260,7 +314,6 @@ function bwCliLookup(domain, bwSession = '') {
 
 function bwCliSave(clean, bwSession = '') {
   try {
-    const env = bwSession ? { ...process.env, BW_SESSION: bwSession } : process.env;
     const payload = JSON.stringify({
       type: 1,
       name: clean.title,
@@ -273,7 +326,7 @@ function bwCliSave(clean, bwSession = '') {
       },
     });
     const encoded = Buffer.from(payload, 'utf8').toString('base64');
-    execFileSync('bw', ['create', 'item', encoded], { stdio: 'ignore', timeout: 8000, windowsHide: true, env });
+    runBw(['create', 'item', encoded], { bwSession, timeout: 8000 });
     return true;
   } catch {
     return false;

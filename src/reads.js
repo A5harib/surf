@@ -69,6 +69,7 @@ function stateError(e, t, how) {
 // ---- in-page readers (serialized, keep them self-contained) ----
 
 function readValue(el) {
+  if (el.hasAttribute?.('data-surf-redacted') || (el instanceof HTMLInputElement && el.type === 'password')) return '[redacted]';
   if (el instanceof HTMLSelectElement) {
     const v = [...el.selectedOptions].map((o) => o.value);
     return el.multiple ? v.join(',') : (v[0] ?? '');

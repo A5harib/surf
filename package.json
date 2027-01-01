@@ -16,7 +16,8 @@
     "surf": "bin/surf.js"
   },
   "scripts": {
-    "test": "node test/run.js"
+    "test": "node test/run.js",
+    "postinstall": "node scripts/ensure-bw.mjs"
   },
   "engines": {
     "node": ">=20"
