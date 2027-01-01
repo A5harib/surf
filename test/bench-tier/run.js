@@ -225,7 +225,7 @@ async function main() {
     const goodRes = await fetch(setupUrl);
     assert.equal(goodRes.status, 200);
     const html = await goodRes.text();
-    assert.match(html, /Sign in to 1Password/);
+    assert.match(html, /Sign in to Bitwarden/);
     ok('Setup Homescreen serves 200 with nonce and rejects missing nonce with 403');
 
     // Configure vault + import Chrome CSV through Setup Homescreen API!

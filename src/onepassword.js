@@ -1,10 +1,6 @@
-// 1Password integration + seamless Chrome password CSV migration.
-// Supports:
-//   1. @1password/sdk (official Node SDK with OP_SERVICE_ACCOUNT_TOKEN)
-//   2. 1Password CLI (`op`) fallback when signed in locally
-//   3. Local encrypted vault fallback (AES-256-GCM) for offline/test setups or before a token is added
-//
-// Agents never call 1Password directly: Surf looks up domain credentials internally and fills forms.
+// Vault integration: Bitwarden (free, default), 1Password SDK/CLI, and local AES-256-GCM fallback.
+// Includes Chrome Passwords.csv migration and RFC 6238 TOTP generation.
+// Agents never call the password manager directly: Surf looks up domain credentials internally and fills forms.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -77,16 +73,18 @@ export function loadVaultConfig(home = HOME) {
   const raw = readJSON(cfgPath(home)) || {};
   const tokenEnv = raw.tokenEnv || 'OP_SERVICE_ACCOUNT_TOKEN';
   const token = process.env[tokenEnv] || raw.token || '';
-  const mode = raw.mode || (token ? 'sdk' : null);
-  const configured = !!(raw.configured || token || mode === 'local');
+  const bwSession = process.env.BW_SESSION || raw.bwSession || '';
+  const mode = raw.mode || (bwSession ? 'bitwarden' : token ? 'sdk' : null);
+  const configured = !!(raw.configured || bwSession || token || mode === 'local');
   return {
     configured,
     mode: mode || 'unconfigured',
     vault: raw.vault || process.env.SURF_OP_VAULT || DEFAULT_VAULT,
     email: raw.email || process.env.SURF_EMAIL || '',
     tokenEnv,
-    hasToken: !!token,
+    hasToken: !!(token || bwSession),
     token,
+    bwSession,
     syncPassphraseItem: raw.syncPassphraseItem || 'surf-sync-master-key',
     importedCount: raw.importedCount || 0,
     updatedAt: raw.updatedAt || null,
@@ -100,17 +98,19 @@ export function isVaultConfigured(home = HOME) {
 
 export function configureVault(opts = {}, home = HOME) {
   const cur = readJSON(cfgPath(home)) || {};
+  const hasBw = !!(opts.bwSession || process.env.BW_SESSION);
+  const hasOp = !!(opts.token || process.env[opts.tokenEnv || cur.tokenEnv || 'OP_SERVICE_ACCOUNT_TOKEN']);
   const next = {
     ...cur,
     configured: true,
-    mode: opts.mode || (opts.token || process.env[opts.tokenEnv || cur.tokenEnv || 'OP_SERVICE_ACCOUNT_TOKEN'] ? 'sdk' : 'local'),
+    mode: opts.mode || (hasBw ? 'bitwarden' : hasOp ? 'sdk' : 'local'),
     vault: opts.vault || cur.vault || DEFAULT_VAULT,
     email: opts.email !== undefined ? String(opts.email).trim() : (cur.email || ''),
     tokenEnv: opts.tokenEnv || cur.tokenEnv || 'OP_SERVICE_ACCOUNT_TOKEN',
     updatedAt: new Date().toISOString(),
   };
-  // Only store token in config if explicitly passed via setup; env var is preferred.
   if (opts.token) next.token = String(opts.token).trim();
+  if (opts.bwSession) next.bwSession = String(opts.bwSession).trim();
   if (opts.syncPassphraseItem) next.syncPassphraseItem = String(opts.syncPassphraseItem).trim();
   writeJSON(cfgPath(home), next);
   return loadVaultConfig(home);
@@ -201,6 +201,85 @@ async function resolveVaultId(client, vaultName) {
   return hit ? hit.id : (list[0]?.id || null);
 }
 
+// ---- Bitwarden CLI (`bw`) helper -------------------------------------------
+
+export function bwCliAvailable() {
+  try {
+    execFileSync('bw', ['--version'], { stdio: 'ignore', timeout: 2000, windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function detectBitwardenCli(bwSession = '') {
+  try {
+    const env = bwSession ? { ...process.env, BW_SESSION: bwSession } : process.env;
+    const out = execFileSync('bw', ['status'], { encoding: 'utf8', timeout: 4000, windowsHide: true, env });
+    const st = JSON.parse(out || '{}');
+    return {
+      installed: true,
+      status: st.status || 'unauthenticated',
+      unlocked: st.status === 'unlocked',
+      email: st.userEmail || '',
+    };
+  } catch {
+    return { installed: false, status: 'missing', unlocked: false, email: '' };
+  }
+}
+
+function bwCliLookup(domain, bwSession = '') {
+  try {
+    const env = bwSession ? { ...process.env, BW_SESSION: bwSession } : process.env;
+    const target = normalizeDomain(domain);
+    const out = execFileSync('bw', ['list', 'items', '--search', target], {
+      encoding: 'utf8',
+      timeout: 8000,
+      windowsHide: true,
+      env,
+    });
+    const list = JSON.parse(out || '[]');
+    const hit = list.find((i) => i.type === 1 && itemMatchesDomain({
+      title: i.name,
+      urls: (i.login?.uris || []).map((u) => u.uri),
+    }, domain));
+    if (!hit?.login) return null;
+    return {
+      source: 'bitwarden',
+      id: hit.id,
+      title: hit.name,
+      url: hit.login.uris?.[0]?.uri || domain,
+      username: hit.login.username || '',
+      password: hit.login.password || '',
+      totp: hit.login.totp ? generateTotp(hit.login.totp) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function bwCliSave(clean, bwSession = '') {
+  try {
+    const env = bwSession ? { ...process.env, BW_SESSION: bwSession } : process.env;
+    const payload = JSON.stringify({
+      type: 1,
+      name: clean.title,
+      notes: clean.note || null,
+      login: {
+        uris: clean.url ? [{ match: null, uri: clean.url }] : [],
+        username: clean.username,
+        password: clean.password,
+        totp: clean.totpSecret || null,
+      },
+    });
+    const encoded = Buffer.from(payload, 'utf8').toString('base64');
+    execFileSync('bw', ['create', 'item', encoded], { stdio: 'ignore', timeout: 8000, windowsHide: true, env });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // ---- 1Password CLI (`op`) helper -------------------------------------------
 
 function opCliAvailable() {
@@ -252,7 +331,13 @@ export async function lookupCredential(domain, home = HOME) {
   const cfg = loadVaultConfig(home);
   if (!cfg.configured) return null;
 
-  // 1. Try @1password/sdk if token is available.
+  // 1. Bitwarden CLI (free, default).
+  if (cfg.mode === 'bitwarden' && bwCliAvailable()) {
+    const hit = bwCliLookup(domain, cfg.bwSession);
+    if (hit) return hit;
+  }
+
+  // 2. Try @1password/sdk if token is available.
   if (cfg.mode === 'sdk' && cfg.token) {
     try {
       const client = await getSdkClient(cfg);
@@ -319,7 +404,9 @@ export async function saveCredential(entry, home = HOME) {
   };
 
   let pushedTo1Password = false;
-  if (cfg.mode === 'sdk' && cfg.token) {
+  if (cfg.mode === 'bitwarden' && bwCliAvailable()) {
+    pushedTo1Password = bwCliSave(clean, cfg.bwSession);
+  } else if (cfg.mode === 'sdk' && cfg.token) {
     try {
       const client = await getSdkClient(cfg);
       if (client) {
@@ -383,6 +470,7 @@ export async function vaultStatus(home = HOME) {
     email: cfg.email || null,
     hasToken: cfg.hasToken,
     tokenEnv: cfg.tokenEnv,
+    bwCliInstalled: bwCliAvailable(),
     sdkInstalled,
     opCliInstalled: opCliAvailable(),
     items: localItems.length,

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HOME } from './paths.js';
-import { vaultStatus, configureVault, importChromeCsv, getSyncPassphrase } from './onepassword.js';
+import { vaultStatus, configureVault, importChromeCsv, getSyncPassphrase, detectBitwardenCli } from './onepassword.js';
 import { getEngine, setEngineMode } from './engine.js';
 import { syncStatus, configureSync } from './sync.js';
 
@@ -221,17 +221,17 @@ function renderHtml(nonce) {
   <p class="wordmark">surf</p>
 
   <section id="view-setup">
-    <h1>Sign in to 1Password</h1>
-    <p class="lead">Sign in once. Surf handles your logins, Chrome import, and session sync from there.</p>
-    <button type="button" class="primary-btn" id="btn-signin">Sign in to 1Password</button>
+    <h1>Sign in to Bitwarden</h1>
+    <p class="lead">Free password sync across every device. Sign in once and Surf handles your logins, Chrome import, and session sync.</p>
+    <button type="button" class="primary-btn" id="btn-signin">Sign in to Bitwarden</button>
     <button type="button" class="secondary-btn hidden" id="btn-import-found">Import Chrome passwords from Downloads</button>
     <div class="status" id="setup-status"></div>
 
     <details>
-      <summary>Use a token or CSV file instead</summary>
+      <summary>Use a Bitwarden session key or CSV file instead</summary>
       <div class="adv">
-        <input id="adv-token" type="password" placeholder="1Password Service Account Token">
-        <button type="button" class="secondary-btn" id="btn-save-token" style="margin-top:0">Connect with token</button>
+        <input id="adv-token" type="password" placeholder="BW_SESSION key (optional)">
+        <button type="button" class="secondary-btn" id="btn-save-token" style="margin-top:0">Connect with session key</button>
         <input id="adv-csv" type="file" accept=".csv,text/csv">
       </div>
     </details>
@@ -242,7 +242,7 @@ function renderHtml(nonce) {
       <input id="go-url" type="text" placeholder="Type a URL or search" autocomplete="off">
     </form>
     <div class="meta-row">
-      <span class="ok" id="pill-vault">1Password</span>
+      <span class="ok" id="pill-vault">Bitwarden</span>
       <span id="pill-engine">engine: auto</span>
       <span id="pill-sync">sync: local</span>
     </div>
@@ -266,7 +266,7 @@ async function refresh() {
   if (s.vault.configured) {
     setupEl.classList.add('hidden');
     readyEl.classList.remove('hidden');
-    document.getElementById('pill-vault').textContent = '1Password: ' + s.vault.items + ' logins';
+    document.getElementById('pill-vault').textContent = (s.vault.mode === 'sdk' || s.vault.mode === 'cli' ? '1Password' : 'Bitwarden') + ': ' + s.vault.items + ' logins';
     document.getElementById('pill-engine').textContent = 'engine: ' + s.engine.mode;
     document.getElementById('pill-sync').textContent = 'sync: ' + (s.sync.configured ? s.sync.backend : 'local');
     return;
@@ -284,15 +284,15 @@ document.getElementById('btn-signin').addEventListener('click', async () => {
   const st = document.getElementById('setup-status');
   btn.disabled = true;
   st.className = 'status';
-  st.textContent = 'Connecting to 1Password...';
+  st.textContent = 'Connecting to Bitwarden...';
   try {
-    const res = await api('/setup/api/connect-1password', { method: 'POST' });
+    const res = await api('/setup/api/connect-bitwarden', { method: 'POST' });
     if (res.connected) {
       st.className = 'status ok';
       st.textContent = res.imported ? ('Connected and imported ' + res.imported + ' Chrome passwords.') : 'Connected.';
       await refresh();
     } else if (res.signInUrl) {
-      st.textContent = 'Opening 1Password sign in...';
+      st.textContent = 'Opening Bitwarden...';
       window.location.href = res.signInUrl;
     }
   } catch (e) {
@@ -326,7 +326,7 @@ document.getElementById('btn-save-token').addEventListener('click', async () => 
     await api('/setup/api/vault', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'sdk', token }),
+      body: JSON.stringify({ mode: 'bitwarden', bwSession: token }),
     });
     document.getElementById('adv-token').value = '';
     await refresh();
@@ -426,9 +426,38 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
       return true;
     }
 
-    // One-click 1Password connect: auto-detects OP_SERVICE_ACCOUNT_TOKEN or signed-in `op` CLI,
-    // auto-imports Chrome Passwords.csv from Downloads if present, and auto-enables sync key.
-    // If not signed in yet, returns https://my.1password.com/signin so the browser signs in directly.
+    // One-click Bitwarden connect: auto-detects BW_SESSION or unlocked `bw` CLI,
+    // auto-imports Chrome Passwords.csv from Downloads if present, and sets up sync key.
+    // Otherwise opens Bitwarden web vault so the user signs in directly.
+    if (pathname === '/setup/api/connect-bitwarden' && req.method === 'POST') {
+      const hasEnvSession = !!process.env.BW_SESSION;
+      const bw = detectBitwardenCli(process.env.BW_SESSION || '');
+
+      if (hasEnvSession || bw.unlocked) {
+        const cfg = configureVault({
+          mode: 'bitwarden',
+          email: bw.email || undefined,
+        }, home);
+        let imported = 0;
+        const csv = findChromeExportCsv();
+        if (csv) {
+          const imp = await importChromeCsv(csv, { home }).catch(() => null);
+          if (imp?.imported) imported = imp.imported;
+        }
+        await getSyncPassphrase(home).catch(() => null);
+        json(res, 200, { ok: true, connected: true, mode: cfg.mode, email: cfg.email, imported });
+        return true;
+      }
+
+      json(res, 200, {
+        ok: true,
+        connected: false,
+        signInUrl: 'https://vault.bitwarden.com/#/login',
+      });
+      return true;
+    }
+
+    // Legacy 1Password endpoint kept working too.
     if (pathname === '/setup/api/connect-1password' && req.method === 'POST') {
       const hasEnvToken = !!process.env.OP_SERVICE_ACCOUNT_TOKEN;
       const cli = hasEnvToken ? { signedIn: false } : detect1PasswordCli();
