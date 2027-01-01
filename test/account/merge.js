@@ -55,6 +55,11 @@ test('first join: whole sites, the signed-in side, never a mix', () => {
   const r = go(null, local, remote);
   ok(names(r.merged) === 'reddit_session=mine,s2=acct,s=acct,t=1,x=mine', names(r.merged)); ok(r.push);
 });
+test('first join, signed in on both sides: the login used last', () => {
+  const r = (v, days) => ck('.reddit.com', 'reddit_session', v, { expires: NOW + days * 86400 });
+  ok(names(go(null, I([r('mine', 90)]), I([r('acct', 30)])).merged) === 'reddit_session=mine');
+  ok(names(go(null, I([r('mine', 30)]), I([r('acct', 90)])).merged) === 'reddit_session=acct');
+});
 test('round trip and site names', () => {
   const x = I([S, T], { 'https://a.com': { k: 'v' } }); ok(names(toItems(fromItems(x))) === names(x));
   ok(siteOf('.www.bbc.co.uk') === 'bbc.co.uk' && siteOf('mail.google.com') === 'google.com' && siteOf('127.0.0.1') === '127.0.0.1');

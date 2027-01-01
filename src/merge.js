@@ -68,16 +68,20 @@ function lossGuard(missing, all, unclean) {
 }
 
 // A computer joining for the first time has no base. Mixing two logins of one site, cookie by cookie, would break
-// both, so each site comes whole from one side: the signed-in one, else the one with more server-set cookies, and
-// the account on a tie.
+// both, so each site comes whole from one side: the signed-in one, of two signed-in ones the one used last
+// (sites push a login's expiry forward as it is used), else the one with more server-set cookies. The account on a tie.
 export function joinSites(local, remote) {
   const score = (items) => {
     const by = new Map();
     for (const it of items.values()) if (it.kind === 'c') { const l = by.get(it.site) || []; l.push(it.cookie); by.set(it.site, l); }
-    return new Map([...by].map(([s, l]) => [s, (signedInSites(l).length ? 1000 : 0) + l.filter((c) => c.httpOnly).length]));
+    return new Map([...by].map(([s, l]) => {
+      const own = l.filter((c) => c.httpOnly);
+      return [s, signedInSites(l).length ? [1, Math.floor(Math.max(0, ...own.map((c) => c.expires || 0)) / 86400)] : [0, own.length]];
+    }));
   };
   const L = score(local), R = score(remote), rSites = new Set([...remote.values()].map((i) => i.site)), out = new Map();
-  const mine = (site) => !rSites.has(site) || (L.get(site) || 0) > (R.get(site) || 0);
+  const newer = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+  const mine = (site) => !rSites.has(site) || newer(L.get(site) || [0, 0], R.get(site) || [0, 0]);
   for (const [id, it] of local) if (mine(it.site)) out.set(id, it);
   for (const [id, it] of remote) if (!mine(it.site)) out.set(id, it);
   return out;
