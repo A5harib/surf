@@ -147,3 +147,53 @@ export function probeVerdict(entry, finalUrl, { passwordForm = false } = {}) {
   if (passwordForm) return 'logged-out';
   return 'logged-in';
 }
+
+// ---------------------------------------------------------------------------
+// The home page's list: which sites a saved session is signed in to, by name, in the order they are shown.
+// `on` is a cookie that exists only while signed in. Cookies that visitors get too (Medium's sid, Product Hunt's
+// session, GitHub's dotcom_user, which outlives the login) are left out: a missing site is better than a wrong one.
+// ---------------------------------------------------------------------------
+const HOME_SITES = [
+  ['Instagram', 'instagram.com', 'https://www.instagram.com/', 'sessionid'],
+  ['YouTube', 'youtube.com', 'https://www.youtube.com/', 'LOGIN_INFO'],
+  ['Gmail', 'google.com', 'https://mail.google.com/', '__Secure-1PSID'],
+  ['X', 'x.com', 'https://x.com/home', 'auth_token'],
+  ['Facebook', 'facebook.com', 'https://www.facebook.com/', 'c_user'],
+  ['Threads', 'threads.com', 'https://www.threads.com/', 'sessionid'],
+  ['TikTok', 'tiktok.com', 'https://www.tiktok.com/', 'sessionid'],
+  ['LinkedIn', 'linkedin.com', 'https://www.linkedin.com/feed/', 'li_at'],
+  ['Reddit', 'reddit.com', 'https://www.reddit.com/', 'reddit_session'],
+  ['Pinterest', 'pinterest.com', 'https://www.pinterest.com/', '_auth'],
+  ['GitHub', 'github.com', 'https://github.com/', 'user_session'],
+  ['Claude', 'claude.ai', 'https://claude.ai/', 'sessionKey'],
+  ['ChatGPT', 'chatgpt.com', 'https://chatgpt.com/', '__Secure-next-auth.session-token'],
+  ['Indeed', 'indeed.com', 'https://www.indeed.com/', 'SOCK'],
+  ['Amazon', 'amazon.com', 'https://www.amazon.com/', 'at-main'],
+  ['Spotify', 'spotify.com', 'https://open.spotify.com/', 'sp_dc'],
+  ['Twitch', 'twitch.tv', 'https://www.twitch.tv/', 'auth-token'],
+  ['Notion', 'notion.so', 'https://www.notion.so/', 'token_v2'],
+  ['Vercel', 'vercel.com', 'https://vercel.com/dashboard', 'authorization'],
+  ['Figma', 'figma.com', 'https://www.figma.com/files', '__Host-figma.authn'],
+];
+export const siteRank = (name) => { const i = HOME_SITES.findIndex(([n]) => n === name); return i < 0 ? HOME_SITES.length : i; };
+// Login libraries whose cookie only exists after a sign-in, so any site using one can be listed by its domain.
+const LOGIN_LIB = /^(__Secure-|__Host-)?(next-auth|authjs|better-auth)\.session[-_]token(\.0)?$|^sb-.+-auth-token(\.0)?$/;
+
+// cookies: cleaned snapshot cookies (expires in seconds, absent for a session cookie).
+// -> [{ name, url, until }], until in ms or null. No cookie value is in there.
+export function signedInSites(cookies) {
+  const found = new Map();
+  const add = (name, url, c) => {
+    const until = c.expires > 0 ? c.expires * 1000 : null;
+    const cur = found.get(name);
+    if (!cur) found.set(name, { name, url, until });
+    else if (cur.until !== null && (until === null || until > cur.until)) cur.until = until;
+  };
+  for (const [name, site, url, on] of HOME_SITES) for (const c of cookies) if (c.value && (c.name === on || c.name === `${on}.0`) && cookieOn(c, site)) add(name, url, c);
+  for (const c of cookies) {
+    const host = cookieHost(c.domain).replace(/^www\./, '');
+    if (!c.value || !LOGIN_LIB.test(c.name) || !host.includes('.') || /^[\d.]+$/.test(host) || HOME_SITES.some(([, site]) => cookieOn(c, site))) continue;
+    add(host, `https://${host}/`, c);
+  }
+  return [...found.values()];
+}

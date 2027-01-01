@@ -65,12 +65,14 @@ if (process.platform === 'win32') {
     : path.join(ROOT, 'bin', 'surf.exe');
   const desktopLnk = path.join(os.homedir(), 'Desktop', 'Surf.lnk');
   const startMenuLnk = path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Surf.lnk');
+  // Pinning copies the shortcut, so a pinned Surf keeps its old arguments unless it is updated too.
+  const pinnedLnk = path.join(process.env.APPDATA || '', 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar', 'Surf.lnk');
   const esc = (s) => s.replace(/'/g, "''");
-  const ps = [desktopLnk, startMenuLnk].filter((p) => p && fs.existsSync(path.dirname(p))).map((lnk) => `
+  const ps = [desktopLnk, startMenuLnk, ...(fs.existsSync(pinnedLnk) ? [pinnedLnk] : [])].filter((p) => p && fs.existsSync(path.dirname(p))).map((lnk) => `
 $ws = New-Object -ComObject WScript.Shell
 $s = $ws.CreateShortcut('${esc(lnk)}')
 $s.TargetPath = '${esc(surfExe)}'
-$s.Arguments = 'show'
+$s.Arguments = 'show --home'
 $s.WorkingDirectory = '${esc(os.homedir())}'
 $s.IconLocation = '${esc(installedIco)},0'
 $s.WindowStyle = 7

@@ -14,6 +14,15 @@ cd "$HOME/Desktop/html/cli" && node scripts/install.js
 
 `surf profile` should now list `a5harib` and the rest.
 
+## Saved logins from your other computers
+
+Open Surf from its icon. If this PC is signed in to Doppler, click "Save my sessions to my database" on the home page once.
+It then lists every device and the sites each one is signed in to (Instagram, YouTube, Gmail). "Open" opens that site, signed in,
+in its own window, and never changes a profile already on this PC. Sites Surf cannot be sure about are left off the list, but
+their cookies still come along when you open anything from the same profile. The list of known sites is HOME_SITES in `src/sites.js`.
+Each PC writes only its own rows (`<profile>@<hostname>`), and saves when a window closes or the daemon stops.
+From a terminal: `surf sync list`, `surf sync pull --from "<profile>@<hostname>"`.
+
 ## 2. Passwords, through Chrome Sync
 
 The `a5harib` profile is signed into asharibhashmi7@gmail.com with sync on, so:

@@ -23,12 +23,16 @@ export const commands = {
 
   // Open the same profile in a normal visible window, so a person can sign in.
   // Uses plain Chrome with no debugging port when the session can (Google refuses sign-in while CDP is attached).
-  async show(s) {
+  // A URL opens in that window too, also when it is already open. --home (the Surf desktop and taskbar icon) opens
+  // the home page: your devices and the sites each is signed in to.
+  async show(s, args = [], f = {}) {
+    const extra = [...args.filter((a) => /^https?:\/\//i.test(a)), ...(f.home && globalThis.__surfSetupUrl ? [globalThis.__surfSetupUrl] : [])];
+    if (s.mode === 'person' && extra.length) { await s.openForPerson(extra); return 'opened in the window already on screen'; }
     if (s.mode === 'person' || (s.headed && s.browser?.isConnected())) return 'already visible';
     if (typeof s.openForPerson === 'function') {
       // Nothing can read the jar once Chrome runs without a debugging port, so keep a copy for the way back.
       if (s.browser?.isConnected()) keepStart(s, (await race(s.context.cookies(), 1500)) || []);
-      await s.openForPerson();
+      await s.openForPerson(extra);
     } else if (s.browser?.isConnected()) await swapMode(s, true, await capture(s)); // keeps tabs, form values and session cookies
     else await s.relaunch(true);
     return 'visible window open on the surf profile. Sign in to anything, then run "surf hide" or just close the window.';

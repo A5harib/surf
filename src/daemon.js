@@ -252,7 +252,7 @@ async function safeAutoPush({ timeoutMs = 15000, ensureIfNeeded = false } = {}) 
   if (syncMod.isConfigured && !syncMod.isConfigured(HOME)) return;
   try {
     if (ensureIfNeeded && !session.alive()) {
-      await race(session.ensure(), 5000);
+      await race(session.ensure(), 30000); // a cold Chrome start can pass 5 s; giving up early lost the save
     }
     const res = await race(syncMod.autoPush(session, PROFILE_NAME, HOME), timeoutMs);
     if (res === undefined) console.log(stamp(), `autoPush timed out after ${timeoutMs}ms`);

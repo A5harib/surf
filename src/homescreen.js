@@ -7,9 +7,10 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HOME } from './paths.js';
-import { vaultStatus, configureVault, importChromeCsv, getSyncPassphrase, detectBitwardenCli, findBwBinary } from './onepassword.js';
+import { vaultStatus, isVaultConfigured, configureVault, importChromeCsv, getSyncPassphrase, detectBitwardenCli, findBwBinary } from './onepassword.js';
 import { getEngine, setEngineMode } from './engine.js';
 import { syncStatus, configureSync } from './sync.js';
+import { devicesView, openSession, connectSync } from './sessions.js';
 
 const MAX_CSV_BODY = 10 * 1024 * 1024;
 
@@ -127,7 +128,7 @@ function bwSignIn({ email, password, code }) {
   return { session, email };
 }
 
-function renderHtml(nonce) {
+function renderHtml(nonce, signedIn) {
   const safeNonce = JSON.stringify(nonce);
   return `<!doctype html>
 <html lang="en">
@@ -155,11 +156,11 @@ function renderHtml(nonce) {
     background: var(--bg);
     color: var(--ink);
     font-family: var(--sans);
-    padding: 12vh 24px 48px;
+    padding: 9vh 24px 48px;
   }
   main {
     width: 100%;
-    max-width: 420px;
+    max-width: 560px;
     margin: 0 auto;
   }
   .wordmark {
@@ -330,6 +331,40 @@ function renderHtml(nonce) {
     cursor: pointer;
   }
   .import-box .row-btns button:hover { border-color: var(--ink); }
+  #view-setup { max-width: 420px; }
+  #view-devices { margin-top: 40px; }
+  .device + .device { margin-top: 32px; }
+  .device h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+  .device .sub { font-size: 13px; color: var(--muted); margin: -6px 0 8px; }
+  .device ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+  .device li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    border-bottom: 1px solid var(--border);
+    font-size: 14px;
+  }
+  .device li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .device li .when { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .device li .who, .device li select { font: inherit; font-size: 13px; color: var(--muted); max-width: 150px; }
+  .device li select { padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--ink); }
+  .device li .when { min-width: 104px; text-align: right; }
+  .device button {
+    width: 72px;
+    padding: 6px 0;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .device button:hover { border-color: var(--ink); }
+  .device button:disabled { opacity: 0.5; cursor: wait; }
+  .device button.more { width: auto; border: none; background: none; padding: 10px 0; color: var(--muted); text-decoration: underline; }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   .hidden { display: none; }
 </style>
 </head>
@@ -337,7 +372,7 @@ function renderHtml(nonce) {
 <main>
   <p class="wordmark">surf</p>
 
-  <section id="view-setup">
+  <section id="view-setup"${signedIn ? ' class="hidden"' : ''}>
     <h1>Sign in to Bitwarden</h1>
     <p class="lead">Free password sync across all your devices. Sign in once and Surf handles the rest.</p>
     <form id="bw-form">
@@ -351,7 +386,7 @@ function renderHtml(nonce) {
     <div class="status" id="setup-status"></div>
   </section>
 
-  <section id="view-ready" class="hidden">
+  <section id="view-ready"${signedIn ? '' : ' class="hidden"'}>
     <form class="search-form" id="go-form">
       <input id="go-url" type="text" placeholder="Type a URL or search" autocomplete="off">
     </form>
@@ -369,6 +404,12 @@ function renderHtml(nonce) {
       </div>
     </div>
     <div class="status" id="ready-status"></div>
+  </section>
+
+  <section id="view-devices">
+    <div id="devices"></div>
+    <button type="button" class="secondary-btn hidden" id="btn-connect">Save my sessions to my database</button>
+    <div class="status" id="devices-status" role="status">Loading your devices...</div>
   </section>
 </main>
 <script>
@@ -545,7 +586,114 @@ document.getElementById('go-form').addEventListener('submit', (ev) => {
   else window.location.href = 'https://www.google.com/search?q=' + encodeURIComponent(q);
 });
 
-refresh();
+const SHOW_FIRST = 8;
+const expanded = new Set();
+let opening = false;
+
+function when(iso) {
+  if (!iso) return 'Not saved yet';
+  const min = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (min < 1) return 'Saved just now';
+  if (min < 60) return 'Saved ' + min + ' min ago';
+  if (min < 1440) return 'Saved ' + Math.round(min / 60) + ' h ago';
+  return 'Saved ' + new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function devicesStatus(text, cls) {
+  const st = document.getElementById('devices-status');
+  st.className = 'status' + (cls ? ' ' + cls : '');
+  st.textContent = text;
+}
+
+function drawDevices(list) {
+  const box = document.getElementById('devices');
+  box.replaceChildren(...list.map((d) => {
+    const sec = el('div', 'device');
+    sec.append(el('h2', '', d.current ? 'This PC' : d.name));
+    const sub = [d.current || d.name !== d.id ? (d.current ? d.name : d.id) : '', d.account].filter(Boolean).join(', ');
+    if (sub) sec.append(el('p', 'sub', sub));
+    if (!d.sites.length) { sec.append(el('p', 'sub', 'No saved logins yet.')); return sec; }
+    const ul = el('ul');
+    const shown = expanded.has(d.id) ? d.sites : d.sites.slice(0, SHOW_FIRST);
+    for (const site of shown) {
+      const li = el('li');
+      li.append(el('span', 'name', site.name));
+      const saved = el('span', 'when', when(site.as[0].savedAt));
+      let pick = () => site.as[0];
+      if (site.as.length > 1) {
+        const sel = el('select');
+        sel.setAttribute('aria-label', site.name + ' profile');
+        site.as.forEach((a, i) => { const o = el('option', '', a.profile); o.value = i; sel.append(o); });
+        pick = () => site.as[sel.value];
+        sel.addEventListener('change', () => { saved.textContent = when(pick().savedAt); });
+        li.append(sel);
+      } else li.append(el('span', 'who', site.as[0].profile));
+      const b = el('button', '', 'Open');
+      b.type = 'button';
+      b.setAttribute('aria-label', 'Open ' + site.name + ' from ' + (d.current ? 'this PC' : d.name));
+      b.disabled = opening;
+      b.addEventListener('click', () => openOne(d, site, pick(), b));
+      li.append(saved, b);
+      ul.append(li);
+    }
+    sec.append(ul);
+    if (shown.length < d.sites.length) {
+      const more = el('button', 'more', 'Show all ' + d.sites.length);
+      more.type = 'button';
+      more.addEventListener('click', () => { expanded.add(d.id); drawDevices(list); });
+      sec.append(more);
+    }
+    return sec;
+  }));
+}
+
+async function openOne(d, site, as, btn) {
+  if (as.open) { window.location.href = site.url; return; }
+  opening = true;
+  document.querySelectorAll('.device li button').forEach((b) => { b.disabled = true; });
+  btn.textContent = 'Opening';
+  devicesStatus('Opening ' + site.name + ' in its own window...');
+  let failed = '';
+  try {
+    await api('/setup/api/open-session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: as.key, profile: as.profile, device: d.id, site: site.name }) });
+  } catch (e) { failed = e.message; }
+  opening = false;
+  await loadDevices();
+  if (failed) devicesStatus(failed, 'err');
+}
+
+async function loadDevices() {
+  const connect = document.getElementById('btn-connect');
+  try {
+    const v = await api('/setup/api/sessions');
+    connect.classList.toggle('hidden', v.configured);
+    devicesStatus(v.configured ? 'Surf saves your logins when you close its window.' : 'Your sessions are only on this PC right now.');
+    if (!opening) drawDevices(v.devices);
+  } catch (e) {
+    devicesStatus('Could not load your devices: ' + e.message, 'err');
+  }
+}
+
+document.getElementById('btn-connect').addEventListener('click', async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  devicesStatus('Connecting...');
+  try {
+    await api('/setup/api/connect-sync', { method: 'POST' });
+    await loadDevices();
+  } catch (e) { devicesStatus(e.message, 'err'); }
+  btn.disabled = false;
+});
+window.addEventListener('focus', () => { if (!opening) loadDevices(); });
+
+loadDevices().then(refresh); // the Bitwarden count is the slow one, so it goes last
 </script>
 </body>
 </html>`;
@@ -573,7 +721,7 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
       res.end('invalid setup link');
       return true;
     }
-    const html = renderHtml(nonce);
+    const html = renderHtml(nonce, isVaultConfigured(home));
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'content-length': Buffer.byteLength(html),
@@ -606,6 +754,22 @@ export async function handleSetupRequest(req, res, { nonce, home = HOME }) {
         chromeCsvFound: !!csv,
         chromeCsv: csv ? { name: csv.name, mtime: csv.mtime } : null,
       });
+      return true;
+    }
+
+    if (pathname === '/setup/api/sessions' && req.method === 'GET') {
+      json(res, 200, { ok: true, ...await devicesView(home) });
+      return true;
+    }
+
+    if (pathname === '/setup/api/open-session' && req.method === 'POST') {
+      const body = JSON.parse(await readBody(req, 8 * 1024) || '{}');
+      json(res, 200, await openSession(body, home));
+      return true;
+    }
+
+    if (pathname === '/setup/api/connect-sync' && req.method === 'POST') {
+      json(res, 200, connectSync(home));
       return true;
     }
 

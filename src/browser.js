@@ -345,7 +345,7 @@ const listening = (port) => new Promise((resolve) => {
 
 export const PERSON_MSG = 'the browser is open for you to use (surf show). Close the window or run "surf hide" when done.';
 
-const restorable = (u) => /^(https?|file|ftp):/i.test(u);
+const restorable = (u) => /^(https?|file|ftp):/i.test(u) && !/^http:\/\/127\.0\.0\.1:\d+\/setup\?/i.test(u); // not our own home page: its key dies with the daemon
 const isBlank = (u) => !u || u === 'about:blank' || /^chrome:\/\/(newtab|new-tab-page)/i.test(u);
 
 // The tab list to bring back after a restart. A profile that saved its tabs while Chrome was also
@@ -494,9 +494,16 @@ export class Session {
   // surf show (for a human): leave CDP, open plain headed Chrome on the same profile with the same tabs.
   async openForPerson(extraUrls = []) {
     if (this.launching) await this.launching.catch(() => {});
-    if (this.personActive()) return;
+    if (this.personActive()) { if (extraUrls.length) this.#openInPerson(extraUrls); return; }
     this.launching = this.#toPerson(extraUrls).finally(() => { this.launching = null; });
     await this.launching;
+  }
+
+  // Chrome hands a second launch on the same profile to the window already open, which adds the tab and comes forward.
+  #openInPerson(urls) {
+    const p = spawn(findChrome(), [`--user-data-dir=${PROFILE}`, ...urls], { detached: true, stdio: 'ignore' });
+    p.on('error', () => {});
+    p.unref();
   }
 
   async #toPerson(extra) {
@@ -521,7 +528,7 @@ export class Session {
     const setupFallback = !cleaned.length && !extra.length && !isVaultConfigured(HOME) && globalThis.__surfSetupUrl
       ? [globalThis.__surfSetupUrl]
       : [];
-    const urls = [...new Set([...cleaned, ...extra, ...setupFallback])];
+    const urls = [...new Set([...extra, ...cleaned, ...setupFallback])]; // Chrome shows the first one
     const args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', '--disable-background-mode', ...OFFSCREEN, ...urls];
     const proc = spawn(exe, args, { detached: true, stdio: 'ignore' });
     let err; proc.on('error', (e) => { err = e; });
