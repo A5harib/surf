@@ -359,8 +359,8 @@ document.getElementById('go-form').addEventListener('submit', (ev) => {
   ev.preventDefault();
   const q = document.getElementById('go-url').value.trim();
   if (!q) return;
-  if (/^https?:\/\//i.test(q)) window.location.href = q;
-  else if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(q)) window.location.href = 'https://' + q;
+  if (/^https?:\\/\\//i.test(q)) window.location.href = q;
+  else if (/^[a-z0-9.-]+\\.[a-z]{2,}(\\/|$)/i.test(q)) window.location.href = 'https://' + q;
   else window.location.href = 'https://www.google.com/search?q=' + encodeURIComponent(q);
 });
 
