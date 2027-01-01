@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { files, readPairing, alive, takeoverUrl } from './config.js';
+import { setupState } from '../onboard.js';
 import { apiKey, liveKey, unseal, requestSig } from './sign.js';
 import { startTunnel } from './tunnel.js';
 import { base as baseDir, profileHome, readState, ensureDaemon, send, NAME_RE } from '../client.js';
@@ -56,6 +57,7 @@ export function statusFingerprint(status) {
     version: status?.version ?? '',
     host: status?.host ?? '',
     platform: status?.platform ?? '',
+    synced: status?.synced ?? null,
     profiles: (status?.profiles || []).map((p) => ({
       name: p.name,
       running: !!p.running,
@@ -194,6 +196,11 @@ function daemonPost(st, p, body) {
     req.on('error', reject);
     req.end(data);
   });
+}
+
+// The site's setup checklist: are this computer's logins synced, are passwords connected.
+function syncedOf() {
+  try { const s = setupState(BASE); return s.synced && { ...s.synced, bitwarden: s.bitwarden }; } catch { return null; }
 }
 
 // ---- the connector ----------------------------------------------------------------------
@@ -403,7 +410,7 @@ export async function run({
       }
       if (stopping) return false;
       const now = Date.now();
-      const status = { tunnel: tunnelUrl, version: VERSION, host: os.hostname(), platform: process.platform, profiles, at: now };
+      const status = { tunnel: tunnelUrl, version: VERSION, host: os.hostname(), platform: process.platform, profiles, synced: syncedOf(), at: now };
       const fp = statusFingerprint(status);
       if (!force && lastSentAt > 0 && fp === lastSentFp && now - lastSentAt < keepaliveMs) return false;
       await site('device/heartbeat', { status });

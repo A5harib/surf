@@ -87,4 +87,12 @@ step('teach installed agents');
 if (flag('--no-setup')) console.log('skipped (--no-setup)');
 else run(process.execPath, [path.join(ROOT, 'src', 'agents.js'), 'setup']);
 
+step('sign in to Surf');
+if (flag('--no-setup')) console.log('skipped (--no-setup)');
+else {
+  const { afterInstall } = await import('../src/onboard.js');
+  const { REPO_HOME } = await import('../src/paths.js');
+  console.log(afterInstall(process.env.SURF_HOME || REPO_HOME));
+}
+
 console.log('\ndone. Try: surf (opens your browser), surf <profile>, surf open example.com, surf snap');

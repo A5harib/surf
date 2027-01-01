@@ -86,13 +86,14 @@ export async function world(tag) {
     const HOME = path.join(TMP, name);
     fs.mkdirSync(HOME, { recursive: true });
     if (account) fs.writeFileSync(path.join(HOME, 'remote.json'), JSON.stringify({ site: SITE, ...pair(name, account) }));
-    const env = { ...CLEAN, SURF_HOME: HOME, SURF_OFFSCREEN: '1', SURF_ACCOUNT_TICK_MS: '1000', ...extra };
+    const env = { ...CLEAN, SURF_HOME: HOME, SURF_REMOTE_SITE: SITE, SURF_REMOTE_TUNNEL: 'none', SURF_OPENED_LOG: path.join(HOME, 'opened.txt'), SURF_OFFSCREEN: '1', SURF_ACCOUNT_TICK_MS: '1000', ...extra };
     const S = (...argv) => new Promise((resolve, reject) => execFile(process.execPath, [path.join(ROOT, 'bin', 'surf.js'), ...argv, '--json'], { env, timeout: 90000, maxBuffer: 1 << 24 }, (e, out, err) => {
       let r; try { r = JSON.parse(out); } catch { return reject(new Error(`${argv.join(' ')}: ${out.slice(0, 200)} ${err.slice(0, 300)}`)); }
       r.ok ? resolve(Object.assign(Object(r.out), { notice: r.notice })) : reject(new Error(`${argv.join(' ')}: ${r.error}`));
     }));
     const see = async (url) => { await S('open', url); let t = ''; for (let i = 0; i < 25 && !/Signed|token user|\bok\b|wrong/.test(t); i++) { await sleep(150); t = String(await S('text')).replace(/url:.*/, ''); } if (!/Signed|token user|\bok\b/.test(t)) console.log(`  [${name}] ${url} -> ${await S('eval', 'location.href+document.body.innerHTML+JSON.stringify(localStorage)').catch((e) => e.message)}\n${String(await S('tabs').catch(() => ''))}`); return t; };
-    return { name, HOME, env, S, see, log: () => { try { return fs.readFileSync(path.join(HOME, 'daemon.log'), 'utf8'); } catch { return ''; } } };
+    const run = (script, ...argv) => new Promise((resolve) => execFile(process.execPath, [path.join(ROOT, script), ...argv], { env, timeout: 90000 }, (e, out, err) => resolve({ code: e?.code || 0, out: out + err })));
+    return { name, HOME, env, S, run, see, log: () => { try { return fs.readFileSync(path.join(HOME, 'daemon.log'), 'utf8'); } catch { return ''; } } };
   }
   return {
     TMP, SITE, MASTER, rows, devices, state, live, tokens, pc, pair, api, url: (host, p = '/') => `http://${host}.localhost:${PORT}${p}`,

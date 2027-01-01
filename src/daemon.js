@@ -128,6 +128,15 @@ let cmdMod = null;
 const cmdModP = import('./commands.js').then((m) => (cmdMod = m));
 const getCommands = () => (cmdMod ? Promise.resolve(cmdMod) : cmdModP);
 
+// Setup the person has not finished (src/onboard.js): said once per start, and in `surf status` every time.
+let setupNote = null, onboard = null;
+const onboardP = import('./onboard.js').then((m) => {
+  if (!m.enabled(BASE_HOME)) return;
+  onboard = m;
+  m.countSession(BASE_HOME);
+  setupNote = m.firstRun(BASE_HOME) || m.reminder(BASE_HOME);
+}).catch((e) => console.log(stamp(), 'setup check failed:', e.message));
+
 let lastActive = Date.now();
 let inflight = 0;
 let port = 0;
@@ -586,7 +595,11 @@ async function execAll(cmds, s = session, opts = {}) {
       const ms = Date.now() - t0;
       const safeOut = scrubRedactedSecrets(out);
       const r = { ok: true, out: safeOut, ms };
-      const notice = session.takeNotice();
+      await onboardP;
+      const missing = onboard?.reminder(BASE_HOME);
+      if (c.cmd === 'status' && missing && typeof r.out === 'string') r.out += `\n${missing}`;
+      const notice = [session.takeNotice(), missing && c.cmd !== 'status' ? setupNote : ''].filter(Boolean).join('\n');
+      if (c.cmd !== 'status') setupNote = null;
       if (notice) r.notice = scrubRedactedSecrets(notice); // clients may print this on stderr; kept out of `out` so scripts parsing it are unaffected
       results.push(r);
       emit('command', { agent: s.agent || '', cmd: c.cmd, ok: true, ms });

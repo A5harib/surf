@@ -12,7 +12,11 @@ import { fileURLToPath } from 'node:url';
 import { files, readPairing, writePairing, removePairing, readRun, alive, DEFAULT_SITE } from './remote/config.js';
 import { statusAutostart, enableAutostart, disableAutostart } from './remote/autostart.js';
 import { siteClient } from './remote/connector.js';
-import { base as baseDir, parse } from './client.js';
+import { base as baseDir, parse, profileName, readState } from './client.js';
+import { account, accountView, linked } from './account.js';
+import { signedInSites } from './sites.js';
+import { inProfile } from './sessions.js';
+import { setupState, save, markFlow } from './onboard.js';
 
 const BASE = baseDir();
 const F = files(BASE);
@@ -20,9 +24,10 @@ const CONNECTOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'remot
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const out = (s) => process.stdout.write(s + '\n');
 
-const HELP = `surf remote: watch and drive surf's browser from your phone
+const HELP = `surf remote: one browser on all your computers, and on your phone
 
-  surf remote connect          pair this computer once (reuses saved pairing if already paired), then start
+  surf remote connect          sign in with Google and link this computer: its logins become the same as on your
+                               other computers. Run again any time, it only does what is missing
   surf remote start            go online (starts the connector and the tunnel)
   surf remote stop             go offline
   surf remote status           paired? online? which tunnel? autostart?
@@ -35,6 +40,7 @@ Options: --site URL (default ${DEFAULT_SITE}), --name NAME, --no-open, --force (
 Agents: "surf handoff <message>" sends a takeover to your phone while remote mode is on.`;
 
 function openUrl(url) {
+  if (process.env.SURF_OPENED_LOG) { fs.appendFileSync(process.env.SURF_OPENED_LOG, url + '\n'); return true; } // tests
   try {
     if (process.platform === 'win32') spawn('cmd', ['/c', 'start', '""', url.replace(/&/g, '^&')], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     else spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
@@ -82,7 +88,7 @@ async function startConnector(flags) {
   const args = [CONNECTOR];
   for (const k of ['tunnel', 'port', 'public-url']) if (typeof flags[k] === 'string') args.push(`--${k}`, flags[k]);
   fs.mkdirSync(BASE, { recursive: true });
-  if (process.platform === 'win32' && !flags['no-explorer']) {
+  if (process.platform === 'win32' && !flags['no-explorer'] && !process.env.SURF_REMOTE_TUNNEL) {
     const viaDesktop = await startViaExplorer(args);
     if (viaDesktop) return viaDesktop;
   }
@@ -123,23 +129,65 @@ function online(run, pair) {
   ].join('\n');
 }
 
+const hasBrowser = (name) => fs.existsSync(path.join(name === 'default' ? BASE : path.join(BASE, 'profiles', name), 'profile', 'Default'));
+
+const signedInAnywhere = () => { try { const c = JSON.parse(fs.readFileSync(path.join(BASE, 'cookies-cache.json'), 'utf8')); return signedInSites(Array.isArray(c) ? c : c.cookies || []).length > 0; } catch { return false; } };
+
+// Linked: bring every login here, save what only this computer has, then open the home page for Bitwarden.
+async function finish(pair, args, flags) {
+  await commands.start(args, flags).catch((e) => out(`note: not online for your phone yet (${e.message})`));
+  let view;
+  try { view = await accountView(BASE); } catch (e) {
+    out(`sessions not synced: ${e.message}`);
+    if (!flags['first-run']) process.exitCode = 1;
+    return;
+  }
+  out(`account ${view.email || (await account(linked(BASE))).account}`);
+  for (const n of view.profiles) if (n !== 'default') fs.mkdirSync(path.join(BASE, 'profiles', n), { recursive: true });
+  const named = (() => { try { return fs.readdirSync(path.join(BASE, 'profiles')); } catch { return []; } })().filter(hasBrowser);
+  // A computer nobody has used yet opens the profile used last elsewhere.
+  const fresh = !fs.existsSync(path.join(BASE, 'current')) && !named.length && !signedInAnywhere() && view.profiles[0];
+  if (fresh && fresh !== 'default') fs.writeFileSync(path.join(BASE, 'current'), fresh + '\n');
+  const here = profileName();
+  const failed = [];
+  for (const n of [...new Set([here, ...(hasBrowser('default') ? ['default'] : []), ...named])]) {
+    const st = readState({ state: path.join(n === 'default' ? BASE : path.join(BASE, 'profiles', n), 'daemon.json') });
+    const wasUp = !!st && alive(st.pid);
+    try { await inProfile(BASE, n, 'sync', ['push']); out(`  ${n}: synced`); } catch (e) {
+      if (/surf hide|for you to use/i.test(e.message)) out(`  ${n}: its window is open, it syncs when that closes`);
+      else { failed.push(n); out(`  ${n}: ${e.message}`); }
+    }
+    if (!wasUp && n !== here) await inProfile(BASE, n, 'stop').catch(() => {});
+  }
+  view = await accountView(BASE);
+  if (failed.length) { out(`not everything synced: ${failed.join(', ')}. Run "surf remote connect" again.`); process.exitCode = 1; return; }
+  save(BASE, { synced: { at: Date.now(), sites: view.sites.length, profiles: view.profiles.length } });
+  markFlow(BASE);
+  out(`sessions synced: ${view.sites.length} signed-in site${view.sites.length === 1 ? '' : 's'} in ${view.profiles.length} profile${view.profiles.length === 1 ? '' : 's'}`);
+  if (setupState(BASE).bitwarden) return;
+  if (flags['no-open']) return out('passwords: not connected. "surf show --home" opens Bitwarden sign-in');
+  await inProfile(BASE, here, 'show', [], { home: true });
+  out('opened the Surf window: sign in to Bitwarden there for passwords');
+}
+
 const commands = {
   async connect(args, flags) {
     const have = readPairing(BASE);
     if (have && !flags.force) {
-      out(`already paired as "${have.name}" with ${have.site}. "surf remote unpair" first to pair again.`);
-      return commands.start(args, flags);
+      out(`already linked as "${have.name}" with ${have.site}`);
+      return finish(have, args, flags);
     }
     const site = new URL(typeof flags.site === 'string' ? flags.site : DEFAULT_SITE).origin;
     const name = (typeof flags.name === 'string' ? flags.name : os.hostname()).slice(0, 60);
     const r = await fetch(`${site}/v1/pair/start`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, platform: process.platform }), signal: AbortSignal.timeout(15000) });
     const p = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(p.error || `the site said HTTP ${r.status}`);
-    const pairUrl = `${site}/#pair`;
-    out(`pairing code: ${p.code}`);
-    out(`enter it at ${pairUrl} after signing in with Google (it expires in 10 minutes)`);
-    if (!flags['no-open'] && openUrl(pairUrl)) out('opened the surf site in your browser');
-    out('waiting for the code...');
+    const pairUrl = `${site}/#pair=${p.code}`;
+    out(`open ${pairUrl}`);
+    out(`sign in with Google there and press "Link this computer" (code ${p.code}, good for 10 minutes)`);
+    if (!flags['no-open'] && openUrl(pairUrl)) out('opened it in your browser');
+    else out('no screen? "surf open" that address works too: a signed-in Google account in surf is enough');
+    out('waiting...');
     while (Date.now() < p.expiresAt + 5000) {
       await sleep(2000);
       const pr = await fetch(`${site}/v1/pair/poll`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pairingId: p.pairingId, pollSecret: p.pollSecret }), signal: AbortSignal.timeout(15000) }).catch(() => null);
@@ -147,9 +195,10 @@ const commands = {
       const j = await pr.json().catch(() => ({}));
       if (pr.status === 202) continue;
       if (j.status !== 'paired') throw new Error(`pairing ${j.status || 'failed'}. Run "surf remote connect" again.`);
-      writePairing(BASE, { site, deviceId: j.deviceId, deviceKey: j.deviceKey, name: j.name || name, pairedAt: Date.now() });
-      out(`paired as "${j.name || name}"`);
-      return commands.start(args, flags);
+      const pair = { site, deviceId: j.deviceId, deviceKey: j.deviceKey, name: j.name || name, pairedAt: Date.now() };
+      writePairing(BASE, pair);
+      out(`linked as "${pair.name}"`);
+      return finish(pair, args, flags);
     }
     throw new Error('the code expired. Run "surf remote connect" again.');
   },
